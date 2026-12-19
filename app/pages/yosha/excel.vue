@@ -1,5 +1,6 @@
 <script setup lang="ts">
 /** 共有フォルダの「売上日計表」(月ごとの Excel) の、日ごとの傭車の表に集計を書き込む。ファイルはこのパソコンの中だけで読み書きする */
+import holidayJp from '@holiday-jp/holiday_jp'
 import type { DayChange, DayPlan, DayRow } from '#shared/utils/yoshaDayExcel'
 
 const { fy } = useYoshaFy()
@@ -11,16 +12,25 @@ const monthText = (m: string) => `${m.slice(0, 4)}年${Number(m.slice(5))}月`
 const supported = ref(true)
 const handle = shallowRef<FileHandle | null>(null)
 const plan = shallowRef<DayPlan | null>(null)
-/** 今月なら今日に印を付けておく。ほかの月は選んでもらう */
-const firstDates = () => (month.value === today.slice(0, 7) ? [Number(today.slice(8))] : [])
+/** 土日か祝日 */
+const holidayName = (date: Date) => holidayJp.between(date, date)[0]?.name ?? ''
+const isOff = (date: Date) => date.getDay() === 0 || date.getDay() === 6 || !!holidayName(date)
+const dateOf = (day: number) => new Date(Number(month.value.slice(0, 4)), Number(month.value.slice(5)) - 1, day)
+const lastDay = computed(() => new Date(Number(month.value.slice(0, 4)), Number(month.value.slice(5)), 0).getDate())
+/** その日と、続く休み (土日・祝日) の終わりまで。次の月の分は別のファイルなので、月の終わりで止める */
+function withHolidays(day: number): number[] {
+  const out = [day]
+  for (let d = day + 1; d <= lastDay.value && isOff(dateOf(d)); d++) out.push(d)
+  return out
+}
+/** 今月なら、今日と続く休みに印を付けておく。ほかの月は選んでもらう */
+const firstDates = () => (month.value === today.slice(0, 7) ? withHolidays(Number(today.slice(8))) : [])
 const dates = ref<number[]>(firstDates())
 const busy = ref('')
 const error = ref('')
 const done = ref('')
 /** 読んだときのファイル。書く直前に変わっていないか確かめる */
 let opened: { bytes: Uint8Array<ArrayBuffer>, modified: number } | null = null
-
-const lastDay = computed(() => (month.value === today.slice(0, 7) ? Number(today.slice(8)) : new Date(Number(month.value.slice(0, 4)), Number(month.value.slice(5)), 0).getDate()))
 
 /** Excel の中の日付の月 (分からなければ null) */
 const bookMonth = ref<string | null>(null)
@@ -83,8 +93,22 @@ const dayText = computed(() => [...dates.value].sort((a, b) => a - b).map(d => `
 const yesterday = jstDate(new Date(Date.now() - 24 * 3600_000))
 const byDay = computed(() => Array.from({ length: lastDay.value }, (_, i) => {
   const list = plan.value?.changes.filter(c => c.day === i + 1) ?? []
-  return { day: i + 1, fresh: list.filter(c => !c.overwrite).length, over: list.filter(c => c.overwrite).length }
+  const date = dateOf(i + 1)
+  const holiday = holidayName(date)
+  return { day: i + 1, dow: date.getDay(), holiday, red: date.getDay() === 0 || !!holiday, fresh: list.filter(c => !c.overwrite).length, over: list.filter(c => c.overwrite).length }
 }))
+/** 月曜から始まる週ごとに。月の外は空き */
+const weeks = computed(() => {
+  const days = byDay.value
+  const cells = [...Array((days[0]!.dow + 6) % 7).fill(null), ...days] as (typeof days[number] | null)[]
+  while (cells.length % 7) cells.push(null)
+  return Array.from({ length: cells.length / 7 }, (_, i) => cells.slice(i * 7, i * 7 + 7))
+})
+const weekDays = (w: (typeof weeks.value)[number]) => w.flatMap(d => (d ? [d.day] : []))
+/** その週を全部。もう全部選んでいれば外す */
+function toggleWeek(days: number[]) {
+  dates.value = days.every(d => dates.value.includes(d)) ? dates.value.filter(d => !days.includes(d)) : [...new Set([...dates.value, ...days])]
+}
 const selected = computed<DayChange[]>(() => plan.value?.changes.filter(c => dates.value.includes(c.day)) ?? [])
 const overwrites = computed(() => selected.value.filter(c => c.overwrite))
 /** 集計に無いのに Excel に数字があるところ (書くと 0 になる) */
@@ -163,19 +187,32 @@ const yen = (n: number) => n.toLocaleString('ja-JP')
             <option v-for="m in months" :key="m" :value="m">{{ monthText(m) }}</option>
           </select>
           <button v-if="today.startsWith(month)" class="text-blue-700 hover:underline" :disabled="!!busy" @click="dates = firstDates()">きょう</button>
-          <button v-if="yesterday.startsWith(month)" class="text-blue-700 hover:underline" :disabled="!!busy" @click="dates = [Number(yesterday.slice(8))]">きのう</button>
+          <button v-if="yesterday.startsWith(month)" class="text-blue-700 hover:underline" :disabled="!!busy" @click="dates = withHolidays(Number(yesterday.slice(8)))">きのう</button>
           <template v-if="plan">
             <button class="text-blue-700 hover:underline" @click="selectFresh">まだ数字のない日だけ</button>
             <button class="text-blue-700 hover:underline" @click="selectAll">違う日を全部</button>
           </template>
           <button v-if="dates.length" class="text-blue-700 hover:underline" :disabled="!!busy" @click="dates = []">選び直す</button>
         </div>
-        <div class="flex flex-wrap gap-2">
-          <label v-for="d in byDay" :key="d.day" class="border rounded px-2 py-1 cursor-pointer hover:bg-gray-50" :class="[plan ? 'w-28' : 'w-20', dates.includes(d.day) && 'bg-blue-50 border-blue-500']">
-            <input v-model="dates" type="checkbox" :value="d.day" :disabled="!!busy"> {{ Number(month.slice(5)) }}/{{ d.day }}
-            <span v-if="plan" class="block text-xs" :class="d.over ? 'text-red-700' : 'text-gray-600'">{{ d.over ? `上書き ${d.over}` : '' }}{{ d.over && d.fresh ? '・' : '' }}{{ d.fresh ? `新しく ${d.fresh}` : '' }}{{ !d.over && !d.fresh ? '同じ' : '' }}</span>
-          </label>
+        <div class="overflow-x-auto">
+          <table class="border-separate border-spacing-1 text-center">
+            <thead><tr><th /><th v-for="(w, i) in ['月', '火', '水', '木', '金', '土', '日']" :key="w" class="font-normal" :class="i === 5 ? 'text-blue-700' : i === 6 ? 'text-red-700' : 'text-gray-600'">{{ w }}</th></tr></thead>
+            <tbody>
+              <tr v-for="w in weeks" :key="weekDays(w)[0]">
+                <td><button class="border rounded px-2 py-1 text-blue-700 whitespace-nowrap hover:bg-gray-100" :disabled="!!busy" :aria-label="`${month.slice(5)}/${weekDays(w)[0]} の週を全部選ぶ`" @click="toggleWeek(weekDays(w))">この週</button></td>
+                <td v-for="(d, i) in w" :key="i" class="align-top">
+                  <label v-if="d" class="block border rounded px-2 py-1 w-28 text-left cursor-pointer hover:bg-gray-50" :class="dates.includes(d.day) ? 'bg-blue-50 border-blue-500' : (d.red || d.dow === 6) && 'bg-gray-50'">
+                    <input v-model="dates" type="checkbox" :value="d.day" :disabled="!!busy">
+                    <span class="ml-1" :class="[d.red ? 'text-red-700' : d.dow === 6 && 'text-blue-700', `${month}-${String(d.day).padStart(2, '0')}` === today && 'font-bold underline']">{{ Number(month.slice(5)) }}/{{ d.day }}</span>
+                    <span v-if="d.holiday" class="block text-xs text-red-700 truncate" :title="d.holiday">{{ d.holiday }}</span>
+                    <span v-if="plan" class="block text-xs" :class="d.over ? 'text-red-700' : 'text-gray-600'">{{ d.over ? `上書き ${d.over}` : '' }}{{ d.over && d.fresh ? '・' : '' }}{{ d.fresh ? `新しく ${d.fresh}` : '' }}{{ !d.over && !d.fresh ? '同じ' : '' }}</span>
+                  </label>
+                </td>
+              </tr>
+            </tbody>
+          </table>
         </div>
+        <p class="mt-2 text-gray-500">今日と、続く土日・祝日に、はじめから印を付けています。</p>
       </section>
 
       <section v-if="supported" class="bg-white rounded-lg shadow p-4">
