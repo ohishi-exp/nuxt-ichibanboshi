@@ -293,8 +293,10 @@ const yen = (n: number) => n.toLocaleString('ja-JP')
           <NuxtLink :to="{ path: '/yosha/sections', query: { fy } }" class="underline">車の運行課を確かめる・直す</NuxtLink>
         </div>
         <div v-if="unlisted.length" class="bg-amber-50 border border-amber-400 text-amber-900 rounded p-3">
-          <strong>どの課にも入っていない車に、売上があります。</strong>この分は Excel に入りません。社内の売上表の一覧か、<NuxtLink :to="{ path: '/yosha/sections', query: { fy } }" class="underline">車の運行課</NuxtLink>に足してください。
+          <strong>どの課にも入らない売上があります。</strong>この分は Excel に入りません。
           <ul class="list-disc pl-5"><li v-for="u in unlisted" :key="`${u.car}${u.day}`">{{ u.day }}日 {{ u.car === '000000' ? '車番なし' : carNo(u.car) }}: {{ yen(u.amount) }}円</li></ul>
+          <p v-if="unlisted.some(u => u.car === '000000')">車番なし: 一番星のその運行に車番を入れてから、もう一度比べてください。</p>
+          <p v-if="unlisted.some(u => u.car !== '000000')">一覧に無い車: 社内の売上表の一覧か、<NuxtLink :to="{ path: '/yosha/sections', query: { fy } }" class="underline">車の運行課</NuxtLink>に足してから、もう一度比べてください。</p>
         </div>
         <p v-if="!count && !done" class="bg-white rounded-lg shadow p-4 text-gray-600">{{ dates.length ? `${dayText} は、Excel と集計が同じです。` : '日を選んでください。' }}</p>
         <section v-if="count" class="bg-white rounded-lg shadow p-4">
