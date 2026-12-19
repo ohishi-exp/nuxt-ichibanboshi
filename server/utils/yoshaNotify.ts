@@ -3,9 +3,11 @@ import type { NotifyTarget } from '#shared/utils/yoshaHistory'
 
 /** 毎朝の通知の宛先の置き場。送るのは auth-worker の先の LINE WORKS Bot で、ここには宛先の id だけを置く */
 const KEY = 'yosha/notify.json'
+/** Excel に書き込んだときの通知の宛先。毎朝の通知とは別に決める (画面は無く、R2 の中身を直す) */
+export const WRITE_TARGETS_KEY = 'yosha/notify-write.json'
 
-export async function loadTargets(env: HistoryEnv): Promise<NotifyTarget[]> {
-  const obj = await historyBucket(env).get(KEY)
+export async function loadTargets(env: HistoryEnv, key = KEY): Promise<NotifyTarget[]> {
+  const obj = await historyBucket(env).get(key)
   return obj ? (JSON.parse(await obj.text()) as { targets: NotifyTarget[] }).targets : []
 }
 
@@ -36,9 +38,11 @@ export async function listChoices(event: H3Event, env: HistoryEnv): Promise<Noti
   ]
 }
 
-/** 決めた宛先の全部に送る。送れなかった宛先の名前を返す */
-export async function notifyAll(env: HistoryEnv, text: string): Promise<string[]> {
-  const targets = await loadTargets(env)
+/** 毎朝の通知の宛先の全部に送る */
+export const notifyAll = async (env: HistoryEnv, text: string) => sendAll(env, await loadTargets(env), text)
+
+/** 宛先の全部に送る。送れなかった宛先の名前を返す */
+export async function sendAll(env: HistoryEnv, targets: readonly NotifyTarget[], text: string): Promise<string[]> {
   if (!targets.length) return []
   const secret = await resolveSecret(env.INTERNAL_SHARED_SECRET)
   const failed: string[] = []

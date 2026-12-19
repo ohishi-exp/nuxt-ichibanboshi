@@ -109,12 +109,12 @@ const PLACES: Place[] = [
 ]
 
 export interface JishaChange { sheet: string, path: string, name: string, day: number, items: { name: string, ref: string, before: number, after: number }[], /** すでに数字がある */ overwrite: boolean }
-export interface JishaPlan { changes: JishaChange[], skipped: string[], /** 部署ごとの月の合計 */ totals: { name: string, excel: number, ours: number }[] }
+export interface JishaPlan { changes: JishaChange[], skipped: string[], /** 部署ごとの月の合計 */ totals: { name: string, excel: number, ours: number }[], /** 部署ごと・日ごとの集計の売上 */ amounts: { name: string, day: number, amount: number }[] }
 
 /** 今の Excel と集計を比べ、書き換えるところを出す */
 export function planJisha(files: ZipFiles, days: readonly JishaDay[], lastDay: number): JishaPlan {
   const ours = new Map(days.map(d => [`${d.section}|${d.day}`, d]))
-  const out: JishaPlan = { changes: [], skipped: [], totals: [] }
+  const out: JishaPlan = { changes: [], skipped: [], totals: [], amounts: [] }
   const tables = bookTables(files, s => PLACES.some(p => p.sheet.test(s)))
   for (const p of PLACES) {
     const t = tables.find(x => p.sheet.test(x.sheet))
@@ -137,6 +137,7 @@ export function planJisha(files: ZipFiles, days: readonly JishaDay[], lastDay: n
       const items = p.fields.map(f => ({ name: f.name, ref: `${colName(f.col)}${row}`, before: num(f.col), after: f.of(d) }))
       total.excel += items[0]!.before
       total.ours += items[0]!.after
+      out.amounts.push({ name: p.name, day, amount: items[0]!.after })
       if (items.every(i => i.before === i.after)) continue
       const other = p.unused?.find(([col]) => num(col))
       if (other) {
