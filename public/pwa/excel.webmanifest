@@ -1,7 +1,7 @@
 {
   "id": "/yosha/excel",
-  "name": "売上日計表に書き込む",
-  "short_name": "売上日計表",
+  "name": "売上日計表Excel 書込",
+  "short_name": "売上日計表Excel 書込",
   "description": "一番星の傭車と自社の売上を、売上日計表 (Excel) に書き込む",
   "lang": "ja",
   "start_url": "/yosha/excel",
