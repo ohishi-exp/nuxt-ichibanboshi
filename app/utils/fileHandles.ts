@@ -6,8 +6,8 @@ export interface FileHandle {
   name: string
   getFile(): Promise<File>
   createWritable(): Promise<{ write(data: BufferSource): Promise<void>, close(): Promise<void>, abort(): Promise<void> }>
-  queryPermission(o: { mode: 'readwrite' }): Promise<PermissionState>
-  requestPermission(o: { mode: 'readwrite' }): Promise<PermissionState>
+  queryPermission(o: { mode: 'read' | 'readwrite' }): Promise<PermissionState>
+  requestPermission(o: { mode: 'read' | 'readwrite' }): Promise<PermissionState>
 }
 type Picker = (o: Record<string, unknown>) => Promise<FileHandle[]>
 
@@ -48,9 +48,12 @@ export async function pickExcel(id: string): Promise<FileHandle | null> {
     throw e
   }
 }
-/** 読み書きの許可。ボタンを押したときに呼ぶ (ブラウザが確認を出すため) */
-export async function allowWrite(h: FileHandle): Promise<boolean> {
-  return await h.queryPermission({ mode: 'readwrite' }) === 'granted' || await h.requestPermission({ mode: 'readwrite' }) === 'granted'
+/**
+ * 読み・書きの許可。ブラウザはボタンを押した直後にしか確認を出せないので、押したら最初に呼ぶ
+ * (ファイルの選択・confirm・通信のあとに呼ぶと、確認を出せずに失敗する)。選んだ直後のファイルは、読む許可が付いている。
+ */
+export async function allowFile(h: FileHandle, mode: 'read' | 'readwrite'): Promise<boolean> {
+  return await h.queryPermission({ mode }) === 'granted' || await h.requestPermission({ mode }) === 'granted'
 }
 
 export function download(data: Uint8Array<ArrayBuffer>, name: string) {
