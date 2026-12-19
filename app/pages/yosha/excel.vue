@@ -229,7 +229,7 @@ const yen = (n: number) => n.toLocaleString('ja-JP')
       <p v-if="done" class="bg-green-50 text-green-800 rounded p-3">{{ done }}</p>
 
       <template v-if="plan">
-        <details v-if="plan.skipped.length" class="bg-amber-50 rounded p-3 text-amber-900">
+        <details v-if="plan.skipped.length" open class="bg-amber-50 rounded p-3 text-amber-900">
           <summary class="cursor-pointer">この月で書けないもの {{ plan.skipped.length }} 件</summary>
           <ul class="list-disc pl-5"><li v-for="s in plan.skipped" :key="s">{{ s }}</li></ul>
         </details>
