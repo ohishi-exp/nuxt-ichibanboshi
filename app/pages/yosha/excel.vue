@@ -20,34 +20,26 @@ let opened: { bytes: Uint8Array<ArrayBuffer>, modified: number } | null = null
 
 const lastDay = computed(() => (month.value === today.slice(0, 7) ? Number(today.slice(8)) : new Date(Number(month.value.slice(0, 4)), Number(month.value.slice(5)), 0).getDate()))
 
-function reset() { plan.value = null; opened = null }
-async function remembered() {
-  const want = month.value
-  handle.value = null
-  const h = await loadHandle(`nikkei:${want}`)
-  if (month.value === want) handle.value = h ?? null
-}
-onMounted(() => { supported.value = canPickFile(); remembered() })
-watch(month, () => { reset(); dates.value = []; error.value = ''; done.value = ''; remembered() })
+/** Excel の中の日付の月 (分からなければ null) */
+const bookMonth = ref<string | null>(null)
+const wrongMonth = computed(() => !!plan.value && !!bookMonth.value && bookMonth.value !== month.value)
+
+function reset() { plan.value = null; opened = null; bookMonth.value = null }
+/** 使うファイルは 1 つだけ覚える (月ごとにファイル名が決まっているわけではないため) */
+onMounted(async () => {
+  supported.value = canPickFile()
+  handle.value = await loadHandle('nikkei') ?? null
+})
+watch(month, () => { reset(); dates.value = []; error.value = ''; done.value = '' })
 
 async function choose() {
   error.value = ''
   const h = await pickExcel('nikkei').catch(() => null)
   if (!h) return
-  const m = h.name.normalize('NFKC').match(/(20\d\d)年\s*(\d{1,2})月/)
-  const named = m && `${m[1]}-${m[2]!.padStart(2, '0')}`
-  if (named && named !== month.value) {
-    if (!months.includes(named)) { error.value = `「${h.name}」は ${monthText(named)} のファイルなので使えません`; return }
-    if (dates.value.length) { error.value = `「${h.name}」は ${monthText(named)} のファイルです。${monthText(month.value)} のファイルを選ぶか、上の月を変えてください`; return }
-    month.value = named
-    await nextTick()
-  } else if (!named && !window.confirm(`「${h.name}」の名前から月が分かりません。${monthText(month.value)} のファイルとして使いますか?`)) {
-    return
-  }
   reset()
   done.value = ''
   handle.value = h
-  await saveHandle(`nikkei:${month.value}`, h)
+  await saveHandle('nikkei', h)
   if (dates.value.length) await compare()
 }
 
@@ -70,9 +62,11 @@ async function compare(refresh = true) {
     const [file, res, zip] = await Promise.all([h.getFile(), $fetch<{ ready: boolean, rows: DayRow[] }>(`/api/yosha/daily?month=${want}`), import('fflate')])
     if (!res.ready) throw new Error(`${monthText(want)} の集計がまだありません`)
     const bytes = new Uint8Array(await file.arrayBuffer())
-    const columns = readDayBook(zip.unzipSync(bytes))
+    const files = zip.unzipSync(bytes)
+    const columns = readDayBook(files)
     if (!columns.length) throw new Error('「本社傭車」などの日ごとの表が見つかりません')
     if (month.value !== want) return
+    bookMonth.value = readBookMonth(files)
     opened = { bytes, modified: file.lastModified }
     plan.value = planDays(columns, res.rows, lastDay.value)
   } catch (e) {
@@ -110,7 +104,8 @@ async function write() {
   const list = selected.value
   const days = [...new Set(list.map(c => c.day))].sort((a, b) => a - b).join('・')
   const warn = overwrites.value.length ? `\n\n【注意】すでに数字が入っている ${overwrites.value.length} か所を上書きします。${erased.value.length ? `そのうち ${erased.value.length} か所は、集計に無いので 0 になります。` : ''}` : ''
-  if (!window.confirm(`${h.name}\n${monthText(month.value)} ${days}日の ${list.length} か所に書き込みます。${warn}\n\n書く前のファイルは、控えとしてダウンロードに残します。よろしいですか?`)) return
+  const other = wrongMonth.value ? `【月が違います】この Excel の中の日付は ${monthText(bookMonth.value!)} です。${monthText(month.value)} の数字を書き込もうとしています。\n\n` : ''
+  if (!window.confirm(`${other}${h.name}\n${monthText(month.value)} ${days}日の ${list.length} か所に書き込みます。${warn}\n\n書く前のファイルは、控えとしてダウンロードに残します。よろしいですか?`)) return
   busy.value = '書き込んでいます...'
   try {
     const now = await h.getFile()
@@ -157,6 +152,8 @@ const yen = (n: number) => n.toLocaleString('ja-JP')
       </div>
       <p v-if="!supported" class="bg-amber-50 border border-amber-400 text-amber-900 rounded p-3">このブラウザでは共有フォルダのファイルに書き込めません。パソコンの Chrome か Edge で開いてください。</p>
 
+      <YoshaExcelGuide />
+
       <section class="bg-white rounded-lg shadow p-4">
         <div class="flex flex-wrap items-center gap-3 mb-3">
           <h2 class="font-semibold">1. 取り込む日を選ぶ <span class="font-normal text-gray-500">(いくつでも)</span></h2>
@@ -180,13 +177,13 @@ const yen = (n: number) => n.toLocaleString('ja-JP')
 
       <section v-if="supported" class="bg-white rounded-lg shadow p-4">
         <div class="flex flex-wrap items-center gap-3">
-          <h2 class="font-semibold">2. {{ monthText(month) }}の売上日計表</h2>
+          <h2 class="font-semibold">2. {{ monthText(month) }}の数字を入れる Excel</h2>
           <span v-if="handle" class="text-gray-700">{{ handle.name }}</span>
           <button class="border rounded px-3 py-1 hover:bg-gray-100 disabled:opacity-40" :disabled="!!busy" @click="choose">{{ handle ? '別のファイルを選ぶ' : 'Excel を選ぶ' }}</button>
-          <button v-if="handle" class="bg-blue-600 text-white rounded px-3 py-1 disabled:opacity-40" :disabled="!!busy || !dates.length" @click="compare()">{{ dates.length ? `選んだ ${dates.length} 日分を Excel と比べる` : '先に日を選んでください' }}</button>
+          <button v-if="handle" class="bg-blue-600 text-white rounded px-3 py-1 disabled:opacity-40" :disabled="!!busy || !dates.length" @click="compare()">{{ dates.length ? `3. 選んだ ${dates.length} 日分を Excel と比べる` : '先に日を選んでください' }}</button>
           <span v-if="busy" class="text-gray-500">{{ busy }}</span>
         </div>
-        <p class="mt-2 text-gray-500">比べるだけでは書き込みません。ファイルの場所は、このパソコンのブラウザが月ごとに覚えます。ファイルはサーバーに送りません。</p>
+        <p class="mt-2 text-gray-500">比べるだけでは書き込みません。ファイルの場所は、このパソコンのブラウザが覚えます。ファイルはサーバーに送りません。</p>
       </section>
       <p v-if="error" class="bg-red-50 text-red-700 rounded p-3">{{ error }}</p>
       <p v-if="done" class="bg-green-50 text-green-800 rounded p-3">{{ done }}</p>
@@ -198,7 +195,8 @@ const yen = (n: number) => n.toLocaleString('ja-JP')
         </details>
         <p v-if="!selected.length && !done" class="bg-white rounded-lg shadow p-4 text-gray-600">{{ dates.length ? `${dayText} は、Excel と集計が同じです。` : '日を選んでください。' }}</p>
         <section v-if="selected.length" class="bg-white rounded-lg shadow p-4">
-          <h2 class="font-semibold mb-3">3. {{ dayText }} を書き込む</h2>
+          <h2 class="font-semibold mb-3">4. {{ dayText }} を書き込む</h2>
+          <p v-if="wrongMonth" class="bg-red-600 text-white rounded p-3 mb-3 font-semibold">月が違います: この Excel の中の日付は {{ monthText(bookMonth!) }} です。{{ monthText(month) }} のファイルか確かめてください。</p>
           <p v-if="overwrites.length" class="bg-red-50 border border-red-300 text-red-800 rounded p-3 mb-3">
             <strong>すでに数字が入っている {{ overwrites.length }} か所を上書きします。</strong>赤い行を確かめてください。
             <template v-if="erased.length">そのうち {{ erased.length }} か所は、集計に無いので 0 になります。</template>
