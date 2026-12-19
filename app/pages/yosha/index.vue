@@ -423,6 +423,7 @@ const detailGroups = computed(() => {
         </label>
         <NuxtLink :to="{ path: '/yosha/history', query: { fy } }" class="ml-auto border border-gray-400 rounded px-3 py-1 hover:bg-gray-100">日ごとのデータ</NuxtLink>
         <NuxtLink :to="{ path: '/yosha/excel', query: { fy } }" class="border border-gray-400 rounded px-3 py-1 hover:bg-gray-100">Excel に書き込む</NuxtLink>
+        <NuxtLink :to="{ path: '/yosha/sections', query: { fy } }" class="border border-gray-400 rounded px-3 py-1 hover:bg-gray-100">車の運行課</NuxtLink>
         <NuxtLink :to="{ path: '/yosha/rules', query: { fy } }" class="border border-gray-400 rounded px-3 py-1 hover:bg-gray-100">
           売上の条件<span v-if="data?.warnings" class="ml-1 bg-amber-500 text-white rounded-full px-2 text-xs">警告 {{ data.warnings }}</span>
         </NuxtLink>

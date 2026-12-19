@@ -190,6 +190,7 @@ const yen = (n: number) => n.toLocaleString('ja-JP')
     <main class="max-w-7xl mx-auto px-4 py-6 space-y-4 text-sm">
       <div class="bg-white rounded-lg shadow p-4 flex flex-wrap items-center gap-3">
         <NuxtLink :to="{ path: '/yosha', query: { fy } }" class="border rounded px-3 py-1 hover:bg-gray-100">← 傭車の表に戻る</NuxtLink>
+        <NuxtLink :to="{ path: '/yosha/sections', query: { fy } }" class="border rounded px-3 py-1 hover:bg-gray-100">車の運行課</NuxtLink>
       </div>
       <p v-if="!supported" class="bg-amber-50 border border-amber-400 text-amber-900 rounded p-3">このブラウザでは共有フォルダのファイルに書き込めません。パソコンの Chrome か Edge で開いてください。</p>
 
