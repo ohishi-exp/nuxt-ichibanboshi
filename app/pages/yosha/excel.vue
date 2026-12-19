@@ -2,7 +2,7 @@
 /** 共有フォルダの「売上日計表」(月ごとの Excel) の、日ごとの傭車の表に集計を書き込む。ファイルはこのパソコンの中だけで読み書きする */
 import holidayJp from '@holiday-jp/holiday_jp'
 import type { CarSectionsRes } from '#shared/utils/carSections'
-import type { JishaRow, JishaSum } from '#shared/utils/jisha'
+import type { IgnoredSale, JishaRow, JishaSum } from '#shared/utils/jisha'
 import type { JishaChange, JishaDays, JishaPlan } from '#shared/utils/jishaExcel'
 import type { DayChange, DayPlan, DayRow } from '#shared/utils/yoshaDayExcel'
 
@@ -109,10 +109,11 @@ async function compare(refresh = true) {
     if (cars && sections) {
       const { days, unlisted } = jishaDays(want, cars.rows, sections.rows)
       const odd = [...new Set(unlisted.map(u => u.car))].join(',')
-      const { rows } = odd ? await $fetch<{ rows: JishaRow[] }>(`/api/jisha/rows?month=${want}&cars=${odd}`) : { rows: [] }
+      const loose = odd ? await $fetch<{ rows: JishaRow[], ignored: IgnoredSale[] }>(`/api/jisha/rows?month=${want}&cars=${odd}`) : { rows: [], ignored: [] }
       if (month.value !== want) return
+      ignored.value = loose.ignored
       ownPlan.value = planJisha(files, days, lastDay.value)
-      ownInfo.value = { since: sections.since, unlisted, rows }
+      ownInfo.value = { since: sections.since, unlisted, rows: loose.rows }
     }
     bookMonth.value = readBookMonth(files)
     opened = { bytes, modified: file.lastModified }
@@ -159,10 +160,25 @@ const beforeRecord = computed(() => {
   return since ? [...dates.value].sort((a, b) => a - b).filter(d => `${month.value}-${String(d).padStart(2, '0')}` < since) : []
 })
 const beforeText = computed(() => `${beforeRecord.value.join('・')}日は、車の運行課の記録を始める前 (${ownInfo.value?.since?.replace(/-/g, '/')} より前) です。今の一覧で課に分けているので、その後に課を移った車や新しい車があると、違う数字になります。`)
+const ignored = ref<IgnoredSale[]>([])
 const unlisted = computed(() => {
   const keys = new Set(ownInfo.value?.unlisted.filter(u => dates.value.includes(u.day)).map(u => `${u.car}|${u.day}`))
   return ownInfo.value?.rows.filter(r => keys.has(`${r.v}|${Number(r.d.slice(8))}`)) ?? []
 })
+const loose = computed(() => unlisted.value.filter(r => !isIgnored(ignored.value, r)))
+const looseIgnored = computed(() => unlisted.value.filter(r => isIgnored(ignored.value, r)))
+const showIgnored = ref(false)
+const looseShown = computed(() => (showIgnored.value ? unlisted.value : loose.value))
+async function setIgnored(r: JishaRow, ignore: boolean) {
+  error.value = ''
+  try {
+    const res = await $fetch<{ ignored: IgnoredSale[] }>('/api/jisha/ignored', { method: 'POST', body: { id: r.id, amount: r.a + r.j, ignore } })
+    ignored.value = res.ignored
+    if (!looseIgnored.value.length) showIgnored.value = false
+  } catch {
+    error.value = '保存できませんでした。時間をおいてもう一度押してください'
+  }
+}
 /** 一番星の番号「20261218-40」を「12/18 の 40 番」に */
 const rowNo = (id: string) => `${Number(id.slice(4, 6))}/${Number(id.slice(6, 8))} の ${id.slice(9)} 番`
 /** 車が走っていない請求 (書類の代金など) は車番が無いのが正しい */
@@ -324,13 +340,14 @@ const yen = (n: number) => n.toLocaleString('ja-JP')
           <strong>自社の売上の注意: </strong>{{ beforeText }}
           <NuxtLink :to="{ path: '/yosha/sections', query: { fy } }" class="underline">車の運行課を確かめる・直す</NuxtLink>
         </div>
-        <div v-if="unlisted.length" class="bg-amber-50 border border-amber-400 text-amber-900 rounded p-3">
-          <p><strong>どの課にも入らない売上が {{ unlisted.length }} 件あります。</strong>この分は Excel に入りません (社内の売上表の合計にも入っていません)。</p>
-          <div class="overflow-x-auto mt-2">
+        <div v-if="unlisted.length" :class="loose.length ? 'bg-amber-50 border border-amber-400 text-amber-900 rounded p-3' : 'text-gray-600'">
+          <p v-if="loose.length"><strong>どの課にも入らない売上が {{ loose.length }} 件あります。</strong>この分は Excel に入りません (社内の売上表の合計にも入っていません)。そのままでよいものは「警告から外す」を押すと、次から出ません。</p>
+          <p v-if="looseIgnored.length">警告から外した売上が {{ looseIgnored.length }} 件あります。<button class="underline" @click="showIgnored = !showIgnored">{{ showIgnored ? '隠す' : '見る' }}</button></p>
+          <div v-if="looseShown.length" class="overflow-x-auto mt-2">
             <table class="w-full bg-white text-gray-900">
-              <thead class="bg-gray-100 text-left whitespace-nowrap"><tr><th v-for="t in ['日', '車番', '金額', '得意先', '品名', '区間', '乗務員', '受けた → 走った', '備考', '入力した人', '一番星の番号', 'どうするか']" :key="t" class="px-2 py-1" :class="t === '金額' && 'text-right'">{{ t }}</th></tr></thead>
+              <thead class="bg-gray-100 text-left whitespace-nowrap"><tr><th v-for="t in ['日', '車番', '金額', '得意先', '品名', '区間', '乗務員', '受けた → 走った', '備考', '入力した人', '一番星の番号', 'どうするか', '']" :key="t" class="px-2 py-1" :class="t === '金額' && 'text-right'">{{ t }}</th></tr></thead>
               <tbody>
-                <tr v-for="r in unlisted" :key="r.id" class="border-t align-top">
+                <tr v-for="r in looseShown" :key="r.id" class="border-t align-top" :class="isIgnored(ignored, r) && 'text-gray-500'">
                   <td class="px-2 py-1">{{ Number(r.d.slice(8)) }}</td>
                   <td class="px-2 py-1 whitespace-nowrap">{{ r.v === '000000' ? 'なし' : carNo(r.v) }}</td>
                   <td class="px-2 py-1 text-right tabular-nums">{{ yen(r.a + r.j) }}</td>
@@ -343,6 +360,7 @@ const yen = (n: number) => n.toLocaleString('ja-JP')
                   <td class="px-2 py-1">{{ r.u }}</td>
                   <td class="px-2 py-1 whitespace-nowrap">{{ rowNo(r.id) }}</td>
                   <td class="px-2 py-1 min-w-48">{{ looseAdvice(r) }}</td>
+                  <td class="px-2 py-1 whitespace-nowrap"><button class="border rounded px-2 py-0.5 text-gray-900 hover:bg-gray-100" @click="setIgnored(r, !isIgnored(ignored, r))">{{ isIgnored(ignored, r) ? '警告に戻す' : '警告から外す' }}</button></td>
                 </tr>
               </tbody>
             </table>
