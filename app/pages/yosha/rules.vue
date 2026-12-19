@@ -83,7 +83,7 @@ const people = computed(() => [...(data.value?.people ?? [])].sort((a, b) =>
 
 // ── 警告 ──
 const showDecided = ref(false)
-const TYPE = { name: '振替先に入っていない', note: '備考のメモ付き', lump: '二重計上の疑い' } as const
+const TYPE = { name: '振替先に入っていない', note: '備考と担当が違う', lump: '二重計上の疑い' } as const
 const warnings = computed(() => (data.value?.warnings ?? []).filter(w => showDecided.value || !rules.value?.rows[w.key] || !w.decided))
 const left = computed(() => (data.value?.warnings ?? []).filter(w => !rules.value?.rows[w.key]).length)
 /** 選んだ担当 (判断する前の候補) */

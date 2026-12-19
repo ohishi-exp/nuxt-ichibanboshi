@@ -144,6 +144,8 @@ export function placeRow(rules: YoshaRules, daily: DailySums, office: number, r:
 
   if (own?.action === 'exclude') return as('dup', '画面で「入れない」を選んだ')
   if (own?.action !== 'ok') {
+    // 「表示のみ」は集計で外れるが、後ろにメモが付くと外れない (「表示のみ　大石」など)
+    if (r.k === 1 && cleanNote(r.b).startsWith('表示のみ')) return as('dup', '表示のみ')
     const lump = r.k !== 2 && rules.lumps.some(l => l.c === r.c && l.y === r.y && r.a >= l.min)
     if (lump) {
       // 毎日の行が 0 円なら、請求のみでもこの行が唯一の売上なので残す
@@ -179,8 +181,15 @@ export interface YoshaWarning {
   decided?: RowRule
 }
 
-/** `people` = 担当の表示名 → 営業所。`rows` は 1 営業所 1 か月ぶん */
-export function findWarnings(rules: YoshaRules, people: ReadonlyMap<string, number>, office: number, rows: readonly YoshaRow[]): YoshaWarning[] {
+/** どの行がどの担当に入っているか (`${行の番号}|${担当}`)。全営業所ぶん */
+export function placedIds(blocks: readonly { rows: readonly YoshaRow[] }[]): Set<string> {
+  return new Set(blocks.flatMap(b => b.rows.map(r => `${r.id}|${r.p}`)))
+}
+
+/** `people` = 担当の表示名 → 営業所。`rows` は 1 営業所 1 か月ぶん。`placed` は [`placedIds`] */
+export function findWarnings(
+  rules: YoshaRules, people: ReadonlyMap<string, number>, office: number, rows: readonly YoshaRow[], placed: ReadonlySet<string>,
+): YoshaWarning[] {
   const names = [...people.keys()]
   const closest = (text: string) => names
     .filter(n => fold(text).startsWith(fold(n)))
@@ -193,7 +202,7 @@ export function findWarnings(rules: YoshaRules, people: ReadonlyMap<string, numb
 
   const daily = dailySums(rows)
   for (const r of rows) {
-    if (r.k === 1 && !squash(r.b)) continue
+    if (r.k === 1 && (!squash(r.b) || cleanNote(r.b).startsWith('表示のみ'))) continue
     const arrow = arrowOf(r)
     if (arrow) {
       // 「A→B」の行は A の営業所でだけ知らせる (B が読めれば B の営業所にも同じ行がある)
@@ -210,7 +219,10 @@ export function findWarnings(rules: YoshaRules, people: ReadonlyMap<string, numb
     } else {
       const note = cleanNote(r.b)
       const guess = closest(note)
-      if (guess && !people.has(note) && guess !== r.p) push(r, 'note', `${guess}の分のようですが、今は${r.p}に入っています`, guess)
+      if (people.has(note)) {
+        // 備考が別の営業所の担当で、その担当に入っていない
+        if (note !== r.p && !placed.has(`${r.id}|${note}`)) push(r, 'note', `備考は${note}ですが、${note}には入らず、今は${r.p}に入っています`, note)
+      } else if (guess && guess !== r.p) push(r, 'note', `${guess}の分のようですが、今は${r.p}に入っています`, guess)
     }
     // 毎日の行 (非請求) の合計に近い大きな行。1 日ぶんのずれは許す
     const g = daily.get(pairKey(r))
