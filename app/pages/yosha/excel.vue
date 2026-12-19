@@ -59,7 +59,7 @@ async function compare(refresh = true) {
   error.value = ''
   reset()
   try {
-    if (!await allowWrite(h)) throw new Error('ファイルの読み書きが許可されませんでした')
+    if (!await allowFile(h, 'read')) throw new Error('ファイルを読むことが許可されませんでした')
     if (refresh) {
       busy.value = '一番星から最新を読んでいます (30 秒ほど)...'
       const { failed } = await $fetch<{ failed: string[] }>(`/api/yosha/history?month=${want}`, { method: 'POST' })
@@ -97,15 +97,19 @@ async function write() {
   const h = handle.value
   const base = opened
   if (!h || !base || !selected.value.length || busy.value) return
+  error.value = ''
+  done.value = ''
+  // 書く許可は、押した直後 (下の確認より前) に求める
+  if (!await allowFile(h, 'readwrite').catch(() => false)) {
+    error.value = 'ファイルの書き込みが許可されませんでした。もう一度押して、ブラウザの確認で許可してください'
+    return
+  }
   const list = selected.value
   const days = [...new Set(list.map(c => c.day))].join('・')
   const warn = overwrites.value.length ? `\n\n【注意】すでに数字が入っている ${overwrites.value.length} か所を上書きします。${erased.value.length ? `そのうち ${erased.value.length} か所は、集計に無いので 0 になります。` : ''}` : ''
   if (!window.confirm(`${h.name}\n${monthText(month.value)} ${days}日の ${list.length} か所に書き込みます。${warn}\n\n書く前のファイルは、控えとしてダウンロードに残します。よろしいですか?`)) return
   busy.value = '書き込んでいます...'
-  error.value = ''
-  done.value = ''
   try {
-    if (!await allowWrite(h)) throw new Error('ファイルの書き込みが許可されませんでした')
     const now = await h.getFile()
     if (now.lastModified !== base.modified || now.size !== base.bytes.length) {
       reset()
