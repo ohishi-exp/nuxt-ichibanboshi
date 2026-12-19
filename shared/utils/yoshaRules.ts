@@ -197,11 +197,20 @@ export function findWarnings(rules: YoshaRules, people: ReadonlyMap<string, numb
     const arrow = arrowOf(r)
     if (arrow) {
       // 「A→B」の行は A の営業所でだけ知らせる (B が読めれば B の営業所にも同じ行がある)
-      if (!people.has(arrow.to) && arrow.from === r.p) push(r, 'name', `「${arrow.to}」という担当はいません`, closest(arrow.to))
+      if (!people.has(arrow.to) && arrow.from === r.p) {
+        const guess = closest(arrow.to)
+        // 名前の後ろにメモが付いているのか、字が違うのかを分けて伝える
+        const memo = guess && fold(arrow.to) !== fold(guess)
+        push(r, 'name', !guess
+          ? `「→」の後ろの「${arrow.to}」に当たる担当が見つかりません。今は${r.p}にだけ入っています`
+          : memo
+            ? `「${arrow.from}→${guess}」の後ろにメモが付いているため、${guess}に入っていません`
+            : `「${arrow.to}」は字が違うため、${guess}に入っていません`, guess)
+      }
     } else {
       const note = cleanNote(r.b)
       const guess = closest(note)
-      if (guess && !people.has(note) && guess !== r.p) push(r, 'note', `備考は「${r.b.trim()}」ですが、${r.p}に入っています`, guess)
+      if (guess && !people.has(note) && guess !== r.p) push(r, 'note', `${guess}の分のようですが、今は${r.p}に入っています`, guess)
     }
     // 毎日の行 (非請求) の合計に近い大きな行。1 日ぶんのずれは許す
     const g = daily.get(pairKey(r))

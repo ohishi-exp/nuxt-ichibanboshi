@@ -83,7 +83,7 @@ const people = computed(() => [...(data.value?.people ?? [])].sort((a, b) =>
 
 // ── 警告 ──
 const showDecided = ref(false)
-const TYPE = { name: '担当名の字違い', note: '備考のメモ付き', lump: '二重計上の疑い' } as const
+const TYPE = { name: '振替先に入っていない', note: '備考のメモ付き', lump: '二重計上の疑い' } as const
 const warnings = computed(() => (data.value?.warnings ?? []).filter(w => showDecided.value || !rules.value?.rows[w.key] || !w.decided))
 const left = computed(() => (data.value?.warnings ?? []).filter(w => !rules.value?.rows[w.key]).length)
 /** 選んだ担当 (判断する前の候補) */
@@ -200,7 +200,7 @@ function toggleClerk(name: string) {
           <div v-else class="overflow-x-auto">
             <table class="w-full">
               <thead class="bg-gray-100 text-left whitespace-nowrap">
-                <tr><th class="px-2 py-1">日 / 営業所</th><th class="px-2 py-1">今の担当</th><th class="px-2 py-1">得意先 → 傭車先 / 品名</th><th class="px-2 py-1 text-right">金額</th><th class="px-2 py-1">警告</th><th class="px-2 py-1">判断</th></tr>
+                <tr><th class="px-2 py-1">日 / 営業所</th><th class="px-2 py-1">今の担当</th><th class="px-2 py-1">得意先 → 傭車先 / 品名</th><th class="px-2 py-1 text-right">金額</th><th class="px-2 py-1">備考 (一番星のまま) と警告</th><th class="px-2 py-1">判断</th></tr>
               </thead>
               <tbody>
                 <tr v-for="w in warnings" :key="w.key" class="border-t align-top" :class="rules.rows[w.key] && 'bg-green-50'">
@@ -208,7 +208,10 @@ function toggleClerk(name: string) {
                   <td class="px-2 py-2 whitespace-nowrap">{{ w.row.p }}</td>
                   <td class="px-2 py-2">{{ w.row.cn }} → {{ w.row.yn || '(自社)' }}<br><span class="text-gray-500">{{ w.row.i }}</span></td>
                   <td class="px-2 py-2 text-right tabular-nums">{{ yen(w.row.a) }}</td>
-                  <td class="px-2 py-2"><span class="text-xs bg-amber-100 text-amber-900 rounded px-1">{{ TYPE[w.type] }}</span><br>{{ w.message }}<br><span class="text-gray-500">備考: {{ w.row.b || '(空欄)' }}</span></td>
+                  <td class="px-2 py-2 min-w-72">
+                    <p class="text-base font-bold whitespace-pre-wrap break-all">{{ w.row.b || '(備考は空欄)' }}</p>
+                    <p class="mt-1 text-gray-600"><span class="text-xs bg-amber-100 text-amber-900 rounded px-1">{{ TYPE[w.type] }}</span> {{ w.message }}</p>
+                  </td>
                   <td class="px-2 py-2 min-w-64">
                     <div v-if="rules.rows[w.key]">
                       <strong>{{ decisionText(rules.rows[w.key]!) }}</strong>
@@ -227,7 +230,7 @@ function toggleClerk(name: string) {
                         </button>
                       </template>
                       <button v-else class="border rounded px-2 py-0.5 hover:bg-gray-100" @click="decide(w, 'exclude')">売上に入れない</button>
-                      <button class="border rounded px-2 py-0.5 hover:bg-gray-100" @click="decide(w, 'ok')">このままでよい</button>
+                      <button class="border rounded px-2 py-0.5 hover:bg-gray-100" @click="decide(w, 'ok')">{{ w.type === 'lump' ? 'このままでよい' : `このまま (${w.row.p}だけ)` }}</button>
                     </div>
                   </td>
                 </tr>
