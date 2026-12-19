@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /** 日ごとのデータの記録。月を選び、いつ何が変わったかを見る。いちばん新しい版がその月の最終データ */
-import type { HistoryRun, HistoryVersion, RowDiff } from '#shared/utils/yoshaHistory'
+import type { HistoryRun, HistoryVersion, NotifyTarget, RowDiff } from '#shared/utils/yoshaHistory'
 import type { YoshaRow } from '#shared/utils/yoshaRules'
 
 const { fy } = useYoshaFy()
@@ -48,6 +48,47 @@ async function update() {
     error.value = '更新できませんでした。時間をおいてもう一度押してください'
   } finally {
     updating.value = false
+  }
+}
+
+// ── 毎朝の通知の宛先 ──
+const notifyOpen = ref(false)
+const choices = ref<NotifyTarget[]>([])
+const chosen = ref<string[]>([])
+const notifyBusy = ref(false)
+const notifyMessage = ref('')
+const notifyError = ref('')
+const keyOf = (t: NotifyTarget) => `${t.kind}:${t.id}`
+async function openNotify() {
+  notifyOpen.value = !notifyOpen.value
+  if (!notifyOpen.value) return
+  notifyBusy.value = true
+  notifyMessage.value = ''
+  notifyError.value = ''
+  try {
+    const res = await $fetch<{ choices: NotifyTarget[], targets: NotifyTarget[] }>('/api/yosha/notify')
+    // 一覧から消えた宛先も出して、外せるようにする
+    choices.value = [...res.choices, ...res.targets.filter(t => !res.choices.some(c => keyOf(c) === keyOf(t)))]
+    chosen.value = res.targets.map(keyOf)
+  } catch {
+    notifyError.value = '宛先を読み込めませんでした'
+  } finally {
+    notifyBusy.value = false
+  }
+}
+async function saveNotify(test: boolean) {
+  notifyBusy.value = true
+  notifyMessage.value = ''
+  notifyError.value = ''
+  try {
+    const targets = choices.value.filter(t => chosen.value.includes(keyOf(t)))
+    const res = await $fetch<{ failed: string[] }>('/api/yosha/notify', { method: 'POST', body: { targets, test } })
+    if (res.failed.length) notifyError.value = `送れなかった宛先があります: ${res.failed.join('・')}`
+    else notifyMessage.value = test ? '保存して、試しに送りました。' : '保存しました。'
+  } catch {
+    notifyError.value = '保存できませんでした'
+  } finally {
+    notifyBusy.value = false
   }
 }
 
@@ -107,8 +148,25 @@ const lines = (d: OfficeDiff) => [
         <button class="border rounded px-3 py-1 hover:bg-gray-100 disabled:opacity-40" :disabled="updating || loading" @click="update">
           {{ updating ? '一番星から読んでいます...' : 'この月を今すぐ更新' }}
         </button>
-        <span v-if="run" class="ml-auto text-gray-500">自動の更新: {{ dateTime(run.at) }}</span>
+        <button class="ml-auto border rounded px-3 py-1 hover:bg-gray-100" :aria-expanded="notifyOpen" @click="openNotify">LINE WORKS の通知先</button>
+        <span v-if="run" class="text-gray-500">自動の更新: {{ dateTime(run.at) }}</span>
       </div>
+      <section v-if="notifyOpen" class="bg-white rounded-lg shadow p-4 space-y-3">
+        <p class="text-gray-600">毎朝 6 時の読み込みの結果 (変わった月・件数と金額の差・読み込めなかったもの) を、印を付けた宛先に LINE WORKS で送ります。宛先の追加は「通知」のアプリで行います。</p>
+        <div class="flex flex-wrap gap-2">
+          <label v-for="t in choices" :key="keyOf(t)" class="border rounded px-3 py-1 flex items-center gap-2 cursor-pointer" :class="chosen.includes(keyOf(t)) && 'bg-blue-50 border-blue-500'">
+            <input v-model="chosen" type="checkbox" :value="keyOf(t)"> {{ t.name }}<span class="text-xs text-gray-500">{{ t.kind === 'channel' ? 'トークルーム' : '個人' }}</span>
+          </label>
+        </div>
+        <div class="flex items-center gap-3">
+          <button class="bg-blue-600 text-white rounded px-4 py-1 disabled:opacity-40" :disabled="notifyBusy" @click="saveNotify(false)">保存</button>
+          <button class="border rounded px-4 py-1 disabled:opacity-40" :disabled="notifyBusy || !chosen.length" @click="saveNotify(true)">保存して、試しに送る</button>
+          <span v-if="notifyBusy" class="text-gray-500">お待ちください...</span>
+          <span v-if="notifyMessage" class="text-green-700">{{ notifyMessage }}</span>
+          <span v-if="notifyError" class="text-red-700">{{ notifyError }}</span>
+        </div>
+      </section>
+      <p v-if="run?.notifyFailed?.length" class="bg-red-50 text-red-700 rounded p-3">{{ dateTime(run.at) }} の通知を送れなかった宛先があります: {{ run.notifyFailed.join('・') }}</p>
       <p v-if="run?.failed.length" class="bg-red-50 text-red-700 rounded p-3">
         {{ dateTime(run.at) }} の自動の更新で、読み直せなかったものがあります: {{ run.failed.map(failText).join('・') }}
       </p>
@@ -116,7 +174,7 @@ const lines = (d: OfficeDiff) => [
       <p v-if="notice" class="bg-green-50 text-green-800 rounded p-3">{{ notice }}</p>
 
       <section class="bg-white rounded-lg shadow p-4">
-        <p class="text-gray-600 mb-3">毎晩 22 時に一番星から読み直し、前の版から変わった日だけ残します。いちばん上がこの月の最終データです。売上の条件を当てはめる前の、一番星そのままの数字です。</p>
+        <p class="text-gray-600 mb-3">毎朝 6 時に一番星から読み直し、前の版から変わっていれば前の日のデータとして残します。いちばん上がこの月の最終データです。売上の条件を当てはめる前の、一番星そのままの数字です。</p>
         <p v-if="loading" class="py-6 text-center text-gray-500">読み込み中...</p>
         <p v-else-if="!versions.length" class="py-6 text-center text-gray-500">この月の記録はまだありません</p>
         <table v-else class="w-full">

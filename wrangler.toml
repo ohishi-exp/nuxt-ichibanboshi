@@ -35,6 +35,12 @@ binding = "INTERNAL_SHARED_SECRET"
 store_id = "bd7bc91a3e5f4111add4acf6cb4b8733"
 secret_name = "INTERNAL_SHARED_SECRET"
 
+# 毎朝の通知。宛先の一覧 (/alc-proxy、ログイン中の人の JWT で) と送信 (/alc-internal-proxy) を auth-worker に任せる。
+# LINE WORKS の鍵はこの Worker に置かない
+[[services]]
+binding = "AUTH_WORKER"
+service = "auth-worker"
+
 # 一番星 Worker (Service Binding 専用・認可なし)。一番星の 15 本 (employees・departments・sales 9・unchin 4)
 # をここから取る (Refs ohishi-exp/rust-ichibanboshi#322)。
 [[services]]
@@ -47,6 +53,7 @@ service = "ichibanboshi-ichiban"
 binding = "URIAGE_R2"
 bucket_name = "ichibanboshi-uriage-apac"
 
-# 毎晩 22 時 (日本時間) に最近の月を再計算し、前日から変わった月の明細を R2 に残す (server/plugins/yoshaDaily.ts)
+# 毎朝 6 時 (日本時間) に最近の月を再計算し、変わった月の明細を前の日のデータとして R2 に残して LINE WORKS で知らせる
+# (server/plugins/yoshaDaily.ts)。夜は社内サーバーのバックアップと重なるので避ける
 [triggers]
-crons = ["0 13 * * *"]
+crons = ["0 21 * * *"]
