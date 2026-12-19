@@ -4,6 +4,7 @@ export default defineEventHandler(async (event) => {
   const month = monthOf(event)
   if (month > jstDate(new Date()).slice(0, 7)) throw createError({ statusCode: 400, statusMessage: 'まだ来ていない月です' })
   const failed = await recalcMonths(env, [month])
-  const changed = await captureMonth(env, month, new Date())
+  const now = new Date()
+  const changed = !!await captureMonth(env, month, now, jstDate(now))
   return { month, failed, changed, versions: (await loadHistory(env, month)).versions }
 })

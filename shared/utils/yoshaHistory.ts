@@ -11,8 +11,42 @@ export interface HistoryVersion {
   totals: Record<string, [number, number]>
 }
 
-/** 毎晩の実行の記録 */
-export interface HistoryRun { at: string, months: string[], failed: string[], changed: string[] }
+/** 前の版からの変わり方。`diff` は [件数, 金額 (円)] の増減で、最初の記録なら null */
+export interface MonthChange { month: string, diff: [number, number] | null }
+
+/** 毎朝の実行の記録 */
+export interface HistoryRun {
+  at: string
+  /** どの日のデータとして残したか (実行した日の前の日) */
+  date: string
+  months: string[]
+  failed: string[]
+  changed: MonthChange[]
+  /** 通知を送れなかった宛先 */
+  notifyFailed: string[]
+}
+
+/** 毎朝の通知の宛先 (LINE WORKS) */
+export interface NotifyTarget { kind: 'recipient' | 'channel', id: string, name: string }
+
+const signedText = (n: number) => `${n > 0 ? '+' : n === 0 ? '±' : ''}${n.toLocaleString('ja-JP')}`
+/** 通知の文 */
+export function runText(run: Pick<HistoryRun, 'date' | 'failed' | 'changed'>, officeName: (id: number) => string): string {
+  const [, m, d] = run.date.split('-').map(Number)
+  const diffs = run.changed.filter(c => c.diff)
+  const first = run.changed.length - diffs.length
+  return [
+    `一番星の読み込み (${m}/${d} 分)`,
+    ...(run.failed.length ? [`★ 読み込めなかったもの ${run.failed.length} 件`, ...run.failed.slice(0, 10).map((f) => {
+      const [month, office] = f.split('/')
+      return `・${month!.slice(0, 4)}年${Number(month!.slice(5))}月 ${Number(office) ? officeName(Number(office)) : office}`
+    }), ...(run.failed.length > 10 ? [`・ほか ${run.failed.length - 10} 件`] : [])] : ['読み込みは全部できました']),
+    ...(diffs.length ? ['変わった月:', ...diffs.map(c => `・${c.month.slice(0, 4)}年${Number(c.month.slice(5))}月 ${signedText(c.diff![0])}件 / ${signedText(c.diff![1])}円`)] : []),
+    ...(first ? [`はじめて記録した月: ${first} か月`] : []),
+    ...(run.changed.length ? [] : ['前の日から変わったところはありません']),
+    'https://ichibanboshi.ippoan.org/yosha/history',
+  ].join('\n')
+}
 
 export const sameFiles = (a: Record<string, string>, b: Record<string, string>) =>
   Object.keys(a).length === Object.keys(b).length && Object.entries(a).every(([k, v]) => b[k] === v)
@@ -21,7 +55,9 @@ export const sameFiles = (a: Record<string, string>, b: Record<string, string>) 
 export function addVersion(versions: readonly HistoryVersion[], v: HistoryVersion): HistoryVersion[] | null {
   const last = versions[0]
   if (last && sameFiles(last.files, v.files)) return null
-  return [v, ...(last?.date === v.date ? versions.slice(1) : versions)]
+  // 昼に手で更新した後の朝の実行は「前の日」なので、いちばん新しい版より古い日付にしない
+  const date = last && last.date > v.date ? last.date : v.date
+  return [{ ...v, date }, ...(last?.date === date ? versions.slice(1) : versions)]
 }
 
 /** `month` から `n` か月さかのぼった月を、新しい順に */
