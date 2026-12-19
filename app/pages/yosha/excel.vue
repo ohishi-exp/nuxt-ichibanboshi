@@ -20,7 +20,7 @@ let opened: { bytes: Uint8Array<ArrayBuffer>, modified: number } | null = null
 
 const lastDay = computed(() => (month.value === today.slice(0, 7) ? Number(today.slice(8)) : new Date(Number(month.value.slice(0, 4)), Number(month.value.slice(5)), 0).getDate()))
 
-function reset() { plan.value = null; dates.value = []; opened = null }
+function reset() { plan.value = null; opened = null }
 async function remembered() {
   const want = month.value
   handle.value = null
@@ -28,7 +28,7 @@ async function remembered() {
   if (month.value === want) handle.value = h ?? null
 }
 onMounted(() => { supported.value = canPickFile(); remembered() })
-watch(month, () => { reset(); error.value = ''; done.value = ''; remembered() })
+watch(month, () => { reset(); dates.value = []; error.value = ''; done.value = ''; remembered() })
 
 async function choose() {
   error.value = ''
@@ -38,6 +38,7 @@ async function choose() {
   const named = m && `${m[1]}-${m[2]!.padStart(2, '0')}`
   if (named && named !== month.value) {
     if (!months.includes(named)) { error.value = `「${h.name}」は ${monthText(named)} のファイルなので使えません`; return }
+    if (dates.value.length) { error.value = `「${h.name}」は ${monthText(named)} のファイルです。${monthText(month.value)} のファイルを選ぶか、上の月を変えてください`; return }
     month.value = named
     await nextTick()
   } else if (!named && !window.confirm(`「${h.name}」の名前から月が分かりません。${monthText(month.value)} のファイルとして使いますか?`)) {
@@ -47,13 +48,13 @@ async function choose() {
   done.value = ''
   handle.value = h
   await saveHandle(`nikkei:${month.value}`, h)
-  await compare()
+  if (dates.value.length) await compare()
 }
 
 /** Excel と集計を読んで比べる。集計が古いと手入力を古い数字で消してしまうので、先に一番星から読み直す */
 async function compare(refresh = true) {
   const h = handle.value
-  if (!h || busy.value) return
+  if (!h || busy.value || !dates.value.length) return
   const want = month.value
   busy.value = '読み込んでいます...'
   error.value = ''
@@ -81,7 +82,9 @@ async function compare(refresh = true) {
   }
 }
 
-// ── 日付 ──
+// ── 日付 (先に選び、選んだ日だけを比べて書く) ──
+const dayText = computed(() => [...dates.value].sort((a, b) => a - b).map(d => `${Number(month.value.slice(5))}/${d}`).join('・'))
+const yesterday = jstDate(new Date(Date.now() - 24 * 3600_000))
 const byDay = computed(() => Array.from({ length: lastDay.value }, (_, i) => {
   const list = plan.value?.changes.filter(c => c.day === i + 1) ?? []
   return { day: i + 1, fresh: list.filter(c => !c.overwrite).length, over: list.filter(c => c.overwrite).length }
@@ -105,7 +108,7 @@ async function write() {
     return
   }
   const list = selected.value
-  const days = [...new Set(list.map(c => c.day))].join('・')
+  const days = [...new Set(list.map(c => c.day))].sort((a, b) => a - b).join('・')
   const warn = overwrites.value.length ? `\n\n【注意】すでに数字が入っている ${overwrites.value.length} か所を上書きします。${erased.value.length ? `そのうち ${erased.value.length} か所は、集計に無いので 0 になります。` : ''}` : ''
   if (!window.confirm(`${h.name}\n${monthText(month.value)} ${days}日の ${list.length} か所に書き込みます。${warn}\n\n書く前のファイルは、控えとしてダウンロードに残します。よろしいですか?`)) return
   busy.value = '書き込んでいます...'
@@ -149,55 +152,58 @@ const yen = (n: number) => n.toLocaleString('ja-JP')
   <div class="min-h-screen bg-gray-100">
     <AppHeader title="売上日計表 (Excel) に書き込む" />
     <main class="max-w-7xl mx-auto px-4 py-6 space-y-4 text-sm">
-      <div class="bg-white rounded-lg shadow p-4 flex flex-wrap items-center gap-3 sticky top-0 z-20">
+      <div class="bg-white rounded-lg shadow p-4 flex flex-wrap items-center gap-3">
         <NuxtLink :to="{ path: '/yosha', query: { fy } }" class="border rounded px-3 py-1 hover:bg-gray-100">← 傭車の表に戻る</NuxtLink>
-        <label>月:
-          <select v-model="month" :disabled="!!busy" class="border rounded px-2 py-1 ml-1">
-            <option v-for="m in months" :key="m" :value="m">{{ monthText(m) }}</option>
-          </select>
-        </label>
-        <template v-if="supported">
-          <button class="border rounded px-3 py-1 hover:bg-gray-100 disabled:opacity-40" :disabled="!!busy" @click="choose">{{ handle ? '別のファイルを選ぶ' : 'Excel を選ぶ' }}</button>
-          <template v-if="handle">
-            <span class="text-gray-700">{{ handle.name }}</span>
-            <button class="bg-blue-600 text-white rounded px-3 py-1 disabled:opacity-40" :disabled="!!busy" @click="compare()">Excel と比べる</button>
-          </template>
-        </template>
-        <span v-if="busy" class="text-gray-500">{{ busy }}</span>
       </div>
       <p v-if="!supported" class="bg-amber-50 border border-amber-400 text-amber-900 rounded p-3">このブラウザでは共有フォルダのファイルに書き込めません。パソコンの Chrome か Edge で開いてください。</p>
-      <p v-if="error" class="bg-red-50 text-red-700 rounded p-3">{{ error }}</p>
-      <p v-if="done" class="bg-green-50 text-green-800 rounded p-3">{{ done }}</p>
-      <p v-if="!plan && supported" class="bg-white rounded-lg shadow p-6 text-gray-600">
-        その月の「売上日計表」を選ぶと、日ごとの傭車の表 (台数・売上・傭車費) を集計と比べます。選んだファイルの場所は、このパソコンのブラウザが月ごとに覚えます。ファイルはサーバーに送りません。
-      </p>
 
-      <template v-if="plan">
-        <section class="bg-white rounded-lg shadow p-4">
-          <div class="flex flex-wrap items-center gap-3 mb-3">
-            <h2 class="font-semibold">書き込む日を選ぶ</h2>
+      <section class="bg-white rounded-lg shadow p-4">
+        <div class="flex flex-wrap items-center gap-3 mb-3">
+          <h2 class="font-semibold">1. 取り込む日を選ぶ <span class="font-normal text-gray-500">(いくつでも)</span></h2>
+          <select v-model="month" :disabled="!!busy" aria-label="月" class="border rounded px-2 py-1">
+            <option v-for="m in months" :key="m" :value="m">{{ monthText(m) }}</option>
+          </select>
+          <button v-if="yesterday.startsWith(month)" class="text-blue-700 hover:underline" :disabled="!!busy" @click="dates = [Number(yesterday.slice(8))]">きのう</button>
+          <template v-if="plan">
             <button class="text-blue-700 hover:underline" @click="selectFresh">まだ数字のない日だけ</button>
             <button class="text-blue-700 hover:underline" @click="selectAll">違う日を全部</button>
-            <button class="text-blue-700 hover:underline" @click="dates = []">選ばない</button>
-          </div>
-          <div class="flex flex-wrap gap-2">
-            <label v-for="d in byDay" :key="d.day" class="border rounded px-2 py-1 w-28" :class="[d.fresh || d.over ? 'cursor-pointer hover:bg-gray-50' : 'opacity-50', dates.includes(d.day) && 'bg-blue-50 border-blue-500']">
-              <input v-model="dates" type="checkbox" :value="d.day" :disabled="!d.fresh && !d.over"> {{ Number(month.slice(5)) }}/{{ d.day }}
-              <span class="block text-xs" :class="d.over ? 'text-red-700' : 'text-gray-600'">{{ d.over ? `上書き ${d.over}` : '' }}{{ d.over && d.fresh ? '・' : '' }}{{ d.fresh ? `新しく ${d.fresh}` : '' }}{{ !d.over && !d.fresh ? '同じ' : '' }}</span>
-            </label>
-          </div>
-          <details v-if="plan.skipped.length" class="mt-3 text-amber-900">
-            <summary class="cursor-pointer">書けないもの {{ plan.skipped.length }} 件</summary>
-            <ul class="list-disc pl-5"><li v-for="s in plan.skipped" :key="s">{{ s }}</li></ul>
-          </details>
-        </section>
+          </template>
+          <button v-if="dates.length" class="text-blue-700 hover:underline" :disabled="!!busy" @click="dates = []">選び直す</button>
+        </div>
+        <div class="flex flex-wrap gap-2">
+          <label v-for="d in byDay" :key="d.day" class="border rounded px-2 py-1 cursor-pointer hover:bg-gray-50" :class="[plan ? 'w-28' : 'w-20', dates.includes(d.day) && 'bg-blue-50 border-blue-500']">
+            <input v-model="dates" type="checkbox" :value="d.day" :disabled="!!busy"> {{ Number(month.slice(5)) }}/{{ d.day }}
+            <span v-if="plan" class="block text-xs" :class="d.over ? 'text-red-700' : 'text-gray-600'">{{ d.over ? `上書き ${d.over}` : '' }}{{ d.over && d.fresh ? '・' : '' }}{{ d.fresh ? `新しく ${d.fresh}` : '' }}{{ !d.over && !d.fresh ? '同じ' : '' }}</span>
+          </label>
+        </div>
+      </section>
 
+      <section v-if="supported" class="bg-white rounded-lg shadow p-4">
+        <div class="flex flex-wrap items-center gap-3">
+          <h2 class="font-semibold">2. {{ monthText(month) }}の売上日計表</h2>
+          <span v-if="handle" class="text-gray-700">{{ handle.name }}</span>
+          <button class="border rounded px-3 py-1 hover:bg-gray-100 disabled:opacity-40" :disabled="!!busy" @click="choose">{{ handle ? '別のファイルを選ぶ' : 'Excel を選ぶ' }}</button>
+          <button v-if="handle" class="bg-blue-600 text-white rounded px-3 py-1 disabled:opacity-40" :disabled="!!busy || !dates.length" @click="compare()">{{ dates.length ? `選んだ ${dates.length} 日分を Excel と比べる` : '先に日を選んでください' }}</button>
+          <span v-if="busy" class="text-gray-500">{{ busy }}</span>
+        </div>
+        <p class="mt-2 text-gray-500">比べるだけでは書き込みません。ファイルの場所は、このパソコンのブラウザが月ごとに覚えます。ファイルはサーバーに送りません。</p>
+      </section>
+      <p v-if="error" class="bg-red-50 text-red-700 rounded p-3">{{ error }}</p>
+      <p v-if="done" class="bg-green-50 text-green-800 rounded p-3">{{ done }}</p>
+
+      <template v-if="plan">
+        <details v-if="plan.skipped.length" class="bg-amber-50 rounded p-3 text-amber-900">
+          <summary class="cursor-pointer">この月で書けないもの {{ plan.skipped.length }} 件</summary>
+          <ul class="list-disc pl-5"><li v-for="s in plan.skipped" :key="s">{{ s }}</li></ul>
+        </details>
+        <p v-if="!selected.length && !done" class="bg-white rounded-lg shadow p-4 text-gray-600">{{ dates.length ? `${dayText} は、Excel と集計が同じです。` : '日を選んでください。' }}</p>
         <section v-if="selected.length" class="bg-white rounded-lg shadow p-4">
+          <h2 class="font-semibold mb-3">3. {{ dayText }} を書き込む</h2>
           <p v-if="overwrites.length" class="bg-red-50 border border-red-300 text-red-800 rounded p-3 mb-3">
             <strong>すでに数字が入っている {{ overwrites.length }} か所を上書きします。</strong>赤い行を確かめてください。
             <template v-if="erased.length">そのうち {{ erased.length }} か所は、集計に無いので 0 になります。</template>
           </p>
-          <button class="bg-blue-600 text-white rounded px-4 py-2 mb-3 disabled:opacity-40" :disabled="!!busy" @click="write">選んだ {{ dates.length }} 日分 ({{ selected.length }} か所) を Excel に書き込む</button>
+          <button class="bg-blue-600 text-white rounded px-4 py-2 mb-3 disabled:opacity-40" :disabled="!!busy" @click="write">この {{ selected.length }} か所を Excel に書き込む</button>
           <div class="overflow-x-auto">
             <table class="w-full">
               <thead class="bg-gray-100 text-left"><tr><th class="px-2 py-1">日</th><th class="px-2 py-1">シート</th><th class="px-2 py-1">担当</th><th v-for="i in DAY_ITEMS" :key="i" class="px-2 py-1 text-right">{{ i }}</th></tr></thead>
