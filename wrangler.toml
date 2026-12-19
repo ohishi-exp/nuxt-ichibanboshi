@@ -46,3 +46,7 @@ service = "ichibanboshi-ichiban"
 [[r2_buckets]]
 binding = "URIAGE_R2"
 bucket_name = "ichibanboshi-uriage-apac"
+
+# 毎晩 22 時 (日本時間) に最近の月を再計算し、前日から変わった月の明細を R2 に残す (server/plugins/yoshaDaily.ts)
+[triggers]
+crons = ["0 13 * * *"]
