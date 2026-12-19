@@ -23,10 +23,7 @@ interface Res {
 const EXCEL_KEY = 'ichibanboshi:yosha:excel'
 const ITEMS = ['台数', '金額', '差益'] as const
 
-const today = new Date()
-const thisFy = today.getMonth() >= 3 ? today.getFullYear() : today.getFullYear() - 1
-const fy = ref(thisFy)
-const fyOptions = Array.from({ length: 4 }, (_, i) => thisFy - i)
+const { fy, fyOptions } = useYoshaFy()
 /** 0 = 全部、BRANCHES = 本社以外 */
 const office = ref(0)
 const HONSHA = 1
@@ -359,7 +356,7 @@ const detailGroups = computed(() => {
         <label v-if="excelYear" class="flex items-center gap-1 cursor-pointer">
           <input v-model="onlyLarge" type="checkbox"> 大きくずれている担当だけ
         </label>
-        <NuxtLink to="/yosha/rules" class="ml-auto border border-gray-400 rounded px-3 py-1 hover:bg-gray-100">
+        <NuxtLink :to="{ path: '/yosha/rules', query: { fy } }" class="ml-auto border border-gray-400 rounded px-3 py-1 hover:bg-gray-100">
           売上の条件<span v-if="data?.warnings" class="ml-1 bg-amber-500 text-white rounded-full px-2 text-xs">警告 {{ data.warnings }}</span>
         </NuxtLink>
         <button class="border border-gray-400 rounded px-3 py-1 hover:bg-gray-100" @click="printTable">🖨️ 印刷 (A3 横)</button>
