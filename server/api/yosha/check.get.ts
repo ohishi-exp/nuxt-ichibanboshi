@@ -3,6 +3,7 @@ export default defineEventHandler(async (event) => {
   const fy = fyOf(event)
   const [{ rules, version }, year] = await Promise.all([loadYoshaRules(event), loadYoshaYear(event, fy)])
   const people = peopleOf(year.blocks)
+  const placed = placedIds(year.blocks)
   const items = new Map<string, { c: string, cn: string, i: string, n: number, a: number, people: Set<string> }>()
   for (const b of year.blocks) {
     for (const r of b.rows) {
@@ -19,7 +20,7 @@ export default defineEventHandler(async (event) => {
     version,
     missing: year.missing,
     people: [...people].map(([name, office]) => ({ name, office })),
-    warnings: year.blocks.flatMap(b => findWarnings(rules, people, b.office, b.rows)),
+    warnings: year.blocks.flatMap(b => findWarnings(rules, people, b.office, b.rows, placed)),
     items: [...items.values()].map(x => ({ ...x, people: [...x.people] })).sort((a, b) => b.a - a.a),
   }
 })

@@ -218,6 +218,7 @@ const worst = computed(() => lines.value.filter(l => l.kind === 'person').flatMa
 }).sort((a, b) => Math.abs(b.d) - Math.abs(a.d)))
 const showAllWorst = ref(false)
 
+const OUT_NOTE = '外した分 = 倉庫料・手数料、二重計上のまとめの行、請求のみ (備考が空欄)・表示のみの行など、「売上の条件」で売上に入れないと決めたもの。営業所計・合計には入っていません。'
 /** 営業所の名前 */
 const officeName = (id: number) => YOSHA_OFFICES.find(o => o.id === id)?.name ?? ''
 
@@ -465,6 +466,7 @@ const detailGroups = computed(() => {
                     >{{ l.name }}</NuxtLink>
                     <span v-if="l.kind === 'person' && l.solo" class="yosha-solo hidden">({{ officeName(l.office) }})</span>
                     <template v-if="l.kind !== 'person'">{{ l.name }}</template>
+                    <span v-if="l.kind === 'out'" class="yosha-note block text-[11px] leading-tight whitespace-normal" :title="OUT_NOTE">※売上に含めず</span>
                   </td>
                   <td class="sticky left-24 z-10 bg-inherit px-2 border-r text-gray-600" :class="k === 2 && 'border-b'">{{ item }}</td>
                   <template v-for="(c, i) in [...l.cells, l.sum]" :key="i">
@@ -491,6 +493,10 @@ const detailGroups = computed(() => {
           </table>
         </div>
       </section>
+
+      <p v-if="view === 'ours' && shownLines.some(l => l.kind === 'out')" class="yosha-foot text-sm text-gray-700">
+        ※ {{ OUT_NOTE }}<span class="no-print">台数 (青い数字) を押すと、外した理由と得意先が出ます。</span>
+      </p>
 
       <section v-if="picked" ref="detailEl" class="no-print bg-white rounded-lg shadow p-4 text-sm">
         <div class="flex items-center mb-2">
@@ -548,6 +554,8 @@ const detailGroups = computed(() => {
   .yosha-table tbody { break-inside: avoid; font-size: min(var(--font), calc(var(--row) * 0.74)); }
   .yosha-table tbody.yosha-break { break-before: page; }
   .yosha-table tbody.no-print { display: none !important; }
+  .yosha-note { font-size: 0.62em !important; line-height: 1.1 !important; }
+  .yosha-foot { font-size: 8pt !important; padding-top: 1.5mm !important; }
   .yosha-solo { display: block !important; font-size: 0.8em; }
   .yosha-table :is(th, td) {
     position: static !important;

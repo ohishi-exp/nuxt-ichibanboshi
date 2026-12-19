@@ -7,6 +7,7 @@ export default defineEventHandler(async (event) => {
   const { zero, jippi } = getQuery(event)
   const [{ rules }, year] = await Promise.all([loadYoshaRules(event), loadYoshaYear(event, fy)])
   const people = peopleOf(year.blocks)
+  const placed = placedIds(year.blocks)
 
   const sum = new Map<string, OfficeMonthlyRow>()
   const at = (key: string, office: number, person: string, month: string) => {
@@ -18,7 +19,7 @@ export default defineEventHandler(async (event) => {
   const out = { fee: new Map<string, OfficeMonthlyRow>(), dup: new Map<string, OfficeMonthlyRow>() }
   let warnings = 0
   for (const b of year.blocks) {
-    warnings += findWarnings(rules, people, b.office, b.rows).filter(w => !w.decided).length
+    warnings += findWarnings(rules, people, b.office, b.rows, placed).filter(w => !w.decided).length
     const daily = dailySums(b.rows)
     for (const r of b.rows) {
       for (const p of placeRow(rules, daily, b.office, r)) {
