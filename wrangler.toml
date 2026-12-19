@@ -39,4 +39,4 @@ service = "ichibanboshi-ichiban"
 # 担当者別売上 raw の R2 (uriage/ prefix) は売上 Worker が recalc のたびに直接 put する。
 [[r2_buckets]]
 binding = "URIAGE_R2"
-bucket_name = "ichibanboshi-uriage"
+bucket_name = "ichibanboshi-uriage-apac"
