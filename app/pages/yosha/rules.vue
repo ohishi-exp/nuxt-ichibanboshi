@@ -11,7 +11,7 @@ interface Res { rules: YoshaRules, version: string, missing: string[], people: {
 const today = new Date()
 const thisFy = today.getMonth() >= 3 ? today.getFullYear() : today.getFullYear() - 1
 const fy = ref(thisFy)
-const tab = ref<'warn' | 'item' | 'lump' | 'clerk'>('warn')
+const tab = ref<'warn' | 'item' | 'lump' | 'blank' | 'clerk'>('warn')
 const data = ref<Res | null>(null)
 const rules = ref<YoshaRules | null>(null)
 const loading = ref(false)
@@ -148,6 +148,21 @@ function addLump() {
   newLump.pair = ''
 }
 
+// ── 備考が空欄の行 ──
+const splitWords = (s: string) => [...new Set(s.split(/[、,，\s\u3000]+/).filter(Boolean))]
+function setWords(i: number, s: string) {
+  const w = splitWords(s)
+  if (w.length) rules.value!.blanks[i]!.words = w
+}
+const newBlank = reactive({ from: '', words: '', person: '' })
+function addBlank() {
+  const from = people.value.find(p => p.name === newBlank.from)
+  const words = splitWords(newBlank.words)
+  if (!from || !newBlank.person || !words.length) return
+  rules.value!.blanks.push({ office: from.office, from: from.name, words, person: newBlank.person })
+  Object.assign(newBlank, { from: '', words: '', person: '' })
+}
+
 function toggleClerk(name: string) {
   if (!rules.value) return
   const c = rules.value.clerks
@@ -169,7 +184,7 @@ function toggleClerk(name: string) {
         </label>
         <div class="flex border rounded overflow-hidden" role="tablist">
           <button
-            v-for="[k, label] in ([['warn', `警告 (${left})`], ['item', '得意先＋品名'], ['lump', '二重計上の組'], ['clerk', '事務員']] as const)"
+            v-for="[k, label] in ([['warn', `警告 (${left})`], ['item', '得意先＋品名'], ['lump', '二重計上の組'], ['blank', '備考が空欄'], ['clerk', '事務員']] as const)"
             :key="k" role="tab" :aria-selected="tab === k" class="px-3 py-1"
             :class="tab === k ? 'bg-blue-600 text-white' : 'hover:bg-gray-100'" @click="tab = k"
           >{{ label }}</button>
@@ -283,6 +298,34 @@ function toggleClerk(name: string) {
           <div>
             <h2 class="font-semibold mt-4">担当が決まっている得意先・傭車先</h2>
             <ul class="list-disc pl-5"><li v-for="a in rules.assigns" :key="`${a.c}|${a.y}`">{{ a.cn }} → {{ a.yn }}: {{ officeName(a.office) }} {{ a.person }}</li></ul>
+          </div>
+        </section>
+
+        <section v-else-if="tab === 'blank'" class="bg-white rounded-lg shadow p-4 space-y-3">
+          <p class="text-gray-600">備考に担当名が無い行は、入力した人の売上になります。品名か得意先に次の語句を含むものは、決めた担当に入れます。</p>
+          <table class="w-full">
+            <thead class="bg-gray-100 text-left"><tr><th class="px-2 py-1">入力した人</th><th class="px-2 py-1">語句 (「、」で区切る)</th><th class="px-2 py-1">入れる担当</th><th /></tr></thead>
+            <tbody>
+              <tr v-for="(b, i) in rules.blanks" :key="i" class="border-t">
+                <td class="px-2 py-1 whitespace-nowrap">{{ officeName(b.office) }} {{ b.from }}</td>
+                <td class="px-2 py-1"><input :value="b.words.join('、')" class="border rounded px-2 py-0.5 w-full" :aria-label="`${b.from}の語句`" @change="setWords(i, ($event.target as HTMLInputElement).value)"></td>
+                <td class="px-2 py-1">
+                  <select v-model="b.person" class="border rounded px-1 py-0.5" aria-label="入れる担当">
+                    <option v-for="p in people.filter(x => x.office === b.office)" :key="p.name" :value="p.name">{{ p.name }}</option>
+                  </select>
+                </td>
+                <td class="px-2 py-1"><button class="text-red-700 hover:underline" @click="rules.blanks.splice(i, 1)">外す</button></td>
+              </tr>
+            </tbody>
+          </table>
+          <div class="flex flex-wrap gap-2 items-center">
+            <select v-model="newBlank.from" class="border rounded px-2 py-1"><option value="">入力した人</option><option v-for="p in people" :key="p.name" :value="p.name">{{ officeName(p.office) }} {{ p.name }}</option></select>
+            <input v-model="newBlank.words" placeholder="語句 (例: 肉牛、乳牛)" class="border rounded px-2 py-1 w-72">
+            <select v-model="newBlank.person" class="border rounded px-2 py-1">
+              <option value="">入れる担当</option>
+              <option v-for="p in people.filter(x => x.office === people.find(y => y.name === newBlank.from)?.office)" :key="p.name" :value="p.name">{{ p.name }}</option>
+            </select>
+            <button class="border rounded px-3 py-1 hover:bg-gray-100" @click="addBlank">足す</button>
           </div>
         </section>
 

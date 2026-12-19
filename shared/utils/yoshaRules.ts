@@ -42,6 +42,8 @@ export interface ItemRule { c: string, cn: string, i: string, include: boolean }
 export interface LumpRule { c: string, cn: string, y: string, yn: string, min: number }
 /** 得意先・傭車先が決まっている売上を、決まった担当に入れる */
 export interface AssignRule { office: number, c: string, cn: string, y: string, yn: string, person: string }
+/** 備考に担当名が無く `from` (入力した人) に入っている行のうち、品名か得意先に `words` のどれかを含むものを `person` に入れる */
+export interface BlankRule { office: number, from: string, words: string[], person: string }
 /**
  * 1 行ごとの判断。鍵は `${営業所}|${行の番号}`。
  * - exclude: 売上に入れない (二重計上) / ok: このままでよい (警告を消す)
@@ -59,6 +61,7 @@ export interface YoshaRules {
   items: ItemRule[]
   lumps: LumpRule[]
   assigns: AssignRule[]
+  blanks: BlankRule[]
   /** 事務員の表示名。「事務員→B」は B 自身の売上として扱い、事務員には入れない */
   clerks: string[]
   rows: Record<string, RowRule>
@@ -79,6 +82,7 @@ export const DEFAULT_YOSHA_RULES: YoshaRules = {
     { c: '052290-017', cn: '日新運輸工業株式会社　三菱営業所', y: '023581-017', yn: '久岐通商㈱　北九州営業所', min: 1_000_000 },
   ],
   assigns: [{ office: 1, ...TECHXIV, person: '長嶺' }],
+  blanks: [{ office: 1, from: '石川', words: ['牛', '馬', '短角', 'ゼオライト', '畜産', '牧場', '酪農', 'ファーム', 'ＦＡＲＭ', '大石勉'], person: '大石' }],
   clerks: [],
   rows: {},
 }
@@ -161,6 +165,12 @@ export function placeRow(rules: YoshaRules, daily: DailySums, office: number, r:
 
   const assign = rules.assigns.find(x => x.office === office && x.c === r.c && x.y === r.y)
   if (assign) base.person = assign.person
+  else if (!own) {
+    const note = cleanNote(r.b)
+    const blank = (!note || note === '売上') && rules.blanks.find(x => x.office === office && x.from === r.p
+      && x.words.some(w => squash(`${r.i}/${r.cn}`).includes(squash(w))))
+    if (blank) base.person = blank.person
+  }
   if (own?.person && own.office) {
     const to = { ...base, office: own.office, person: own.person, inner: base.inner || own.office !== office }
     if (own.action === 'move') return [to]
@@ -243,6 +253,8 @@ export function checkRules(x: unknown): string | null {
   if (!Array.isArray(v.items) || v.items.length > 2000 || !v.items.every(r => str(r?.c) && str(r.cn) && str(r.i) && squash(r.i) && typeof r.include === 'boolean')) return '品名の設定の形が違います'
   if (!Array.isArray(v.lumps) || v.lumps.length > 200 || !v.lumps.every(r => str(r?.c) && r.c && str(r.cn) && str(r.y) && r.y && str(r.yn) && Number.isFinite(r.min) && r.min > 0)) return '二重計上の設定の形が違います'
   if (!Array.isArray(v.assigns) || v.assigns.length > 200 || !v.assigns.every(r => Number.isInteger(r?.office) && str(r.c) && r.c && str(r.y) && r.y && str(r.person) && r.person)) return '担当の固定の形が違います'
+  if (!Array.isArray(v.blanks) || v.blanks.length > 100 || !v.blanks.every(r => Number.isInteger(r?.office) && str(r.from) && r.from && str(r.person) && r.person
+    && Array.isArray(r.words) && r.words.length > 0 && r.words.length <= 100 && r.words.every(w => str(w) && squash(w)))) return '備考が空欄の行の設定の形が違います'
   if (!Array.isArray(v.clerks) || v.clerks.length > 100 || !v.clerks.every(c => str(c) && c)) return '事務員の設定の形が違います'
   const rows = Object.entries(v.rows ?? {})
   if (!v.rows || rows.length > 20000 || !rows.every(([k, r]) => /^\d+\|[\d-]+$/.test(k) && ['exclude', 'ok', 'move', 'add'].includes(r?.action)

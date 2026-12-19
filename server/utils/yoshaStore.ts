@@ -17,7 +17,9 @@ export async function loadYoshaRules(event: H3Event): Promise<{ rules: YoshaRule
   const obj = await bucketOf(event).get(RULES_KEY)
   if (!obj) return { rules: structuredClone(DEFAULT_YOSHA_RULES), version: '' }
   // 読めない設定を初期値で黙って置き換えない (上書き保存で判断が消えるため)
-  return { rules: JSON.parse(await obj.text()) as YoshaRules, version: obj.etag }
+  const saved = JSON.parse(await obj.text()) as YoshaRules
+  // 後から足した設定が保存済みのものに無ければ、初期値を使う
+  return { rules: { ...saved, blanks: saved.blanks ?? structuredClone(DEFAULT_YOSHA_RULES.blanks) }, version: obj.etag }
 }
 
 /** 読んだときの版のままなら保存する。ほかの人が先に保存していたら null */
