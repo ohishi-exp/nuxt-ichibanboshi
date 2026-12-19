@@ -1,9 +1,9 @@
 import type { H3Event } from 'h3'
 
-// Secrets Store binding (URIAGE_WRITE_TOKEN) の値を取る。
+// Secrets Store binding の値を取る。
 // nitro cloudflare_module では event.context.cloudflare.env に binding が入り、
 // Secrets Store binding は `.get()` で値を返す (string 直値もそのまま受ける)。
-async function resolveSecret(binding: unknown): Promise<string> {
+export async function resolveSecret(binding: unknown): Promise<string> {
   if (typeof binding === 'string') return binding
   if (binding && typeof (binding as { get?: unknown }).get === 'function') {
     return (await (binding as { get(): Promise<string> }).get()) ?? ''
@@ -25,6 +25,7 @@ async function serviceBindingFetch(
   path: string,
   opts?: { method?: string; headers?: Record<string, string>; body?: unknown },
 ): Promise<unknown> {
+  assertApiAuth(event)
   const env = (event.context.cloudflare as { env?: Record<string, unknown> } | undefined)?.env
   const binding = env?.[bindingName] as ServiceBinding | undefined
   if (!binding || typeof binding.fetch !== 'function') {
