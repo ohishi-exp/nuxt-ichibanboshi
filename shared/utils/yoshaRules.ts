@@ -35,7 +35,10 @@ export interface YoshaRow {
 
 /** 得意先＋品名。`c` が空なら全得意先 (得意先を決めた設定が優先) */
 export interface ItemRule { c: string, cn: string, i: string, include: boolean }
-/** まとめの行 (二重計上)。この得意先・傭車先で、非請求でない `min` 円以上の行を除く */
+/**
+ * まとめの行 (二重計上)。この得意先・傭車先で、非請求でない `min` 円以上の行を除く。
+ * 毎日の行 (非請求) にも金額が入っている月だけ除く (一番星で毎日の行を 0 円に直した月は、まとめの行が本当の売上)。
+ */
 export interface LumpRule { c: string, cn: string, y: string, yn: string, min: number }
 /** 得意先・傭車先が決まっている売上を、決まった担当に入れる */
 export interface AssignRule { office: number, c: string, cn: string, y: string, yn: string, person: string }
@@ -104,8 +107,26 @@ function itemRule(rules: YoshaRules, r: YoshaRow): ItemRule | undefined {
   return hit.find(x => x.c) ?? hit[0]
 }
 
-/** 1 行に設定を当てはめる。表に出す先 (0〜2 か所) を返す */
-export function placeRow(rules: YoshaRules, office: number, r: YoshaRow): Placed[] {
+/** 得意先・傭車先ごとの、毎日の行 (非請求) の件数・合計・最大 */
+export type DailySums = ReadonlyMap<string, { n: number, sum: number, max: number }>
+const pairKey = (r: { c: string, y: string }) => `${r.c}|${r.y}`
+
+/** `rows` は 1 営業所 1 か月ぶん */
+export function dailySums(rows: readonly YoshaRow[]): DailySums {
+  const out = new Map<string, { n: number, sum: number, max: number }>()
+  for (const r of rows) {
+    if (r.k !== 2) continue
+    const g = out.get(pairKey(r)) ?? { n: 0, sum: 0, max: 0 }
+    g.n++
+    g.sum += r.a
+    g.max = Math.max(g.max, r.a)
+    out.set(pairKey(r), g)
+  }
+  return out
+}
+
+/** 1 行に設定を当てはめる。表に出す先 (1〜2 か所) を返す。`daily` は同じ営業所・月の [`dailySums`] */
+export function placeRow(rules: YoshaRules, daily: DailySums, office: number, r: YoshaRow): Placed[] {
   const own = rules.rows[rowKey(office, r.id)]
   const arrow = arrowOf(r)
   const clerk = arrow && rules.clerks.includes(arrow.from) ? arrow : null
@@ -124,7 +145,8 @@ export function placeRow(rules: YoshaRules, office: number, r: YoshaRow): Placed
   if (own?.action === 'exclude') return as('dup', '画面で「入れない」を選んだ')
   if (own?.action !== 'ok') {
     if (r.k === 1 && !squash(r.b)) return as('dup', '請求のみ (備考が空欄)')
-    if (rules.lumps.some(l => l.c === r.c && l.y === r.y && r.k !== 2 && r.a >= l.min)) return as('dup', 'まとめの行 (二重計上)')
+    if (r.k !== 2 && rules.lumps.some(l => l.c === r.c && l.y === r.y && r.a >= l.min)
+      && (daily.get(pairKey(r))?.sum ?? 0) >= r.a / 2) return as('dup', 'まとめの行 (二重計上)')
   }
   // 「事務員→B」の事務員側。B の側の行は B の営業所に別に入っている
   if (clerk && clerk.from === r.p) return as('dup', `${clerk.from}は事務員`)
@@ -165,16 +187,7 @@ export function findWarnings(rules: YoshaRules, people: ReadonlyMap<string, numb
     out.push({ key, office, row, type, message, guess, decided: rules.rows[key] })
   }
 
-  const daily = new Map<string, { n: number, sum: number, max: number }>()
-  for (const r of rows) {
-    if (r.k !== 2) continue
-    const g = daily.get(`${r.c}|${r.y}`) ?? { n: 0, sum: 0, max: 0 }
-    g.n++
-    g.sum += r.a
-    g.max = Math.max(g.max, r.a)
-    daily.set(`${r.c}|${r.y}`, g)
-  }
-
+  const daily = dailySums(rows)
   for (const r of rows) {
     if (r.k === 1 && !squash(r.b)) continue
     const arrow = arrowOf(r)
@@ -187,7 +200,7 @@ export function findWarnings(rules: YoshaRules, people: ReadonlyMap<string, numb
       if (guess && !people.has(note) && guess !== r.p) push(r, 'note', `備考は「${r.b.trim()}」ですが、${r.p}に入っています`, guess)
     }
     // 毎日の行 (非請求) の合計に近い大きな行。1 日ぶんのずれは許す
-    const g = daily.get(`${r.c}|${r.y}`)
+    const g = daily.get(pairKey(r))
     if (r.k !== 2 && g && g.n >= 5 && r.a >= 300_000 && Math.abs(r.a - g.sum) <= Math.max(g.max, r.a * 0.01)
       && !rules.lumps.some(l => l.c === r.c && l.y === r.y && r.a >= l.min)
       && itemRule(rules, r)?.include !== false) {

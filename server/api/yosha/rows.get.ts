@@ -7,7 +7,10 @@ export default defineEventHandler(async (event) => {
   const person = String(q.person ?? '')
   const [{ rules }, year] = await Promise.all([loadYoshaRules(event), loadYoshaYear(event, fy)])
   const people = peopleOf(year.blocks)
-  const rows = year.blocks.filter(b => b.month === month).flatMap(b => b.rows.flatMap(r => placeRow(rules, b.office, r)))
+  const rows = year.blocks.filter(b => b.month === month).flatMap((b) => {
+    const daily = dailySums(b.rows)
+    return b.rows.flatMap(r => placeRow(rules, daily, b.office, r))
+  })
     .filter(p => p.office === office && (person ? p.kind === 'sale' && p.person === person : p.kind !== 'sale'))
     .map(p => ({ ...p, fromOffice: p.from ? people.get(p.from) ?? 0 : 0 }))
   return { month, office, person, rows }
