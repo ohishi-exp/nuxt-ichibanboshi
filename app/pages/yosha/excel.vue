@@ -325,7 +325,7 @@ const yen = (n: number) => n.toLocaleString('ja-JP')
           <label class="whitespace-nowrap"><input v-model="own" type="checkbox" :disabled="!!busy"> 自社の車の売上も比べて書く</label>
           <span v-if="busy" class="text-gray-500">{{ busy }}</span>
         </div>
-        <p class="mt-2 text-gray-500">自社の車の売上は、「本社」「佐賀」などのシートの、売上・日計・営業所間・バルク車・家畜車です。金額は売上表の合計と同じ 運賃＋実費です。</p>
+        <p class="mt-2 text-gray-500">傭車の数字は、社内の傭車管理簿の画面と同じです (「売上の条件」は効きません)。自社の車の売上は、「本社」「佐賀」などのシートの、売上・日計・営業所間・バルク車・家畜車です。金額は売上表の合計と同じ 運賃＋実費です。</p>
         <p class="text-gray-500">比べるだけでは書き込みません。ファイルの場所は、このパソコンのブラウザが覚えます。ファイルはサーバーに送りません。</p>
       </section>
       <p v-if="error" class="bg-red-50 text-red-700 rounded p-3">{{ error }}</p>
