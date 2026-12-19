@@ -30,6 +30,8 @@ function withHolidays(day: number): number[] {
 /** 今月なら、今日と続く休みに印を付けておく。ほかの月は選んでもらう */
 const firstDates = () => (month.value === today.slice(0, 7) ? withHolidays(Number(today.slice(8))) : [])
 const dates = ref<number[]>(firstDates())
+/** まとめて選ぶときは明日からの日を外す。先に手で入れた数字が、一番星にまだ無いので 0 になるため */
+const untilToday = (days: number[]) => days.filter(d => `${month.value}-${String(d).padStart(2, '0')}` <= today)
 const busy = ref('')
 const error = ref('')
 const done = ref('')
@@ -110,8 +112,9 @@ const weeks = computed(() => {
   return Array.from({ length: cells.length / 7 }, (_, i) => cells.slice(i * 7, i * 7 + 7))
 })
 const weekDays = (w: (typeof weeks.value)[number]) => w.flatMap(d => (d ? [d.day] : []))
-/** その週を全部。もう全部選んでいれば外す */
-function toggleWeek(days: number[]) {
+/** その週を今日まで全部。もう全部選んでいれば外す */
+function toggleWeek(week: number[]) {
+  const days = untilToday(week)
   dates.value = days.every(d => dates.value.includes(d)) ? dates.value.filter(d => !days.includes(d)) : [...new Set([...dates.value, ...days])]
 }
 const selected = computed<DayChange[]>(() => plan.value?.changes.filter(c => dates.value.includes(c.day)) ?? [])
@@ -119,7 +122,7 @@ const overwrites = computed(() => selected.value.filter(c => c.overwrite))
 /** 集計に無いのに Excel に数字があるところ (書くと 0 になる) */
 const erased = computed(() => overwrites.value.filter(c => !c.after.some(Boolean)))
 const selectFresh = () => { dates.value = byDay.value.filter(d => d.fresh && !d.over).map(d => d.day) }
-const selectAll = () => { dates.value = byDay.value.filter(d => d.fresh || d.over).map(d => d.day) }
+const selectAll = () => { dates.value = untilToday(byDay.value.filter(d => d.fresh || d.over).map(d => d.day)) }
 
 async function write() {
   const h = handle.value
@@ -176,7 +179,7 @@ async function write() {
 const officeName = (id: number) => YOSHA_OFFICES.find(o => o.id === id)?.name ?? ''
 const signed = (n: number) => `${n > 0 ? '+' : ''}${n.toLocaleString('ja-JP')}`
 /** 違う日をカレンダーで選ぶ */
-const pickDays = (days: number[]) => { dates.value = [...days]; calendarEl.value?.scrollIntoView({ behavior: 'smooth', block: 'start' }) }
+const pickDays = (days: number[]) => { dates.value = untilToday(days); calendarEl.value?.scrollIntoView({ behavior: 'smooth', block: 'start' }) }
 const calendarEl = ref<HTMLElement | null>(null)
 const yen = (n: number) => n.toLocaleString('ja-JP')
 </script>
@@ -211,7 +214,7 @@ const yen = (n: number) => n.toLocaleString('ja-JP')
             <thead><tr><th /><th v-for="(w, i) in ['月', '火', '水', '木', '金', '土', '日']" :key="w" class="font-normal" :class="i === 5 ? 'text-blue-700' : i === 6 ? 'text-red-700' : 'text-gray-600'">{{ w }}</th></tr></thead>
             <tbody>
               <tr v-for="w in weeks" :key="weekDays(w)[0]">
-                <td><button class="border rounded px-2 py-1 text-blue-700 whitespace-nowrap hover:bg-gray-100" :disabled="!!busy" :aria-label="`${month.slice(5)}/${weekDays(w)[0]} の週を全部選ぶ`" @click="toggleWeek(weekDays(w))">この週</button></td>
+                <td><button class="border rounded px-2 py-1 text-blue-700 whitespace-nowrap hover:bg-gray-100 disabled:opacity-40" :disabled="!!busy || !untilToday(weekDays(w)).length" :aria-label="`${month.slice(5)}/${weekDays(w)[0]} の週を今日まで選ぶ`" @click="toggleWeek(weekDays(w))">この週</button></td>
                 <td v-for="(d, i) in w" :key="i" class="align-top">
                   <label v-if="d" class="block border rounded px-2 py-1 w-28 text-left cursor-pointer hover:bg-gray-50" :class="dates.includes(d.day) ? 'bg-blue-50 border-blue-500' : (d.red || d.dow === 6) && 'bg-gray-50'">
                     <input v-model="dates" type="checkbox" :value="d.day" :disabled="!!busy">
@@ -224,7 +227,7 @@ const yen = (n: number) => n.toLocaleString('ja-JP')
             </tbody>
           </table>
         </div>
-        <p class="mt-2 text-gray-500">今日と、続く土日・祝日に、はじめから印を付けています。</p>
+        <p class="mt-2 text-gray-500">今日と、続く土日・祝日に、はじめから印を付けています。「この週」「違う日を全部」「違う日」では、明日からの日は選びません。要る日は 1 日ずつ押してください。</p>
       </section>
 
       <section v-if="supported" class="bg-white rounded-lg shadow p-4">
