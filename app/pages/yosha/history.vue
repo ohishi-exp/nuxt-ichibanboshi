@@ -57,6 +57,7 @@ const choices = ref<NotifyTarget[]>([])
 const chosen = ref<string[]>([])
 const notifyBusy = ref(false)
 const notifyMessage = ref('')
+const sample = ref('')
 const notifyError = ref('')
 const keyOf = (t: NotifyTarget) => `${t.kind}:${t.id}`
 async function openNotify() {
@@ -66,10 +67,11 @@ async function openNotify() {
   notifyMessage.value = ''
   notifyError.value = ''
   try {
-    const res = await $fetch<{ choices: NotifyTarget[], targets: NotifyTarget[] }>('/api/yosha/notify')
+    const res = await $fetch<{ choices: NotifyTarget[], targets: NotifyTarget[], sample: string }>('/api/yosha/notify')
     // 一覧から消えた宛先も出して、外せるようにする
     choices.value = [...res.choices, ...res.targets.filter(t => !res.choices.some(c => keyOf(c) === keyOf(t)))]
     chosen.value = res.targets.map(keyOf)
+    sample.value = res.sample
   } catch {
     notifyError.value = '宛先を読み込めませんでした'
   } finally {
@@ -152,7 +154,7 @@ const lines = (d: OfficeDiff) => [
         <span v-if="run" class="text-gray-500">自動の更新: {{ dateTime(run.at) }}</span>
       </div>
       <section v-if="notifyOpen" class="bg-white rounded-lg shadow p-4 space-y-3">
-        <p class="text-gray-600">毎朝 6 時の読み込みの結果 (変わった月・件数と金額の差・読み込めなかったもの) を、印を付けた宛先に LINE WORKS で送ります。宛先の追加は「通知」のアプリで行います。</p>
+        <p class="text-gray-600">毎朝 7 時に、前の日の売上とその月の累計 (営業所・担当ごとの台数・金額・差益) を、印を付けた宛先に LINE WORKS で送ります。宛先の追加は「通知」のアプリで行います。</p>
         <div class="flex flex-wrap gap-2">
           <label v-for="t in choices" :key="keyOf(t)" class="border rounded px-3 py-1 flex items-center gap-2 cursor-pointer" :class="chosen.includes(keyOf(t)) && 'bg-blue-50 border-blue-500'">
             <input v-model="chosen" type="checkbox" :value="keyOf(t)"> {{ t.name }}<span class="text-xs text-gray-500">{{ t.kind === 'channel' ? 'トークルーム' : '個人' }}</span>
@@ -165,6 +167,10 @@ const lines = (d: OfficeDiff) => [
           <span v-if="notifyMessage" class="text-green-700">{{ notifyMessage }}</span>
           <span v-if="notifyError" class="text-red-700">{{ notifyError }}</span>
         </div>
+        <details v-if="sample" open>
+          <summary class="cursor-pointer text-gray-600">送る内容の見本 (今あるデータの、きのうの分)</summary>
+          <pre class="mt-2 bg-gray-50 border rounded p-3 whitespace-pre-wrap font-sans">{{ sample }}</pre>
+        </details>
       </section>
       <p v-if="run?.notifyFailed?.length" class="bg-red-50 text-red-700 rounded p-3">{{ dateTime(run.at) }} の通知を送れなかった宛先があります: {{ run.notifyFailed.join('・') }}</p>
       <p v-if="run?.failed.length" class="bg-red-50 text-red-700 rounded p-3">
@@ -174,7 +180,7 @@ const lines = (d: OfficeDiff) => [
       <p v-if="notice" class="bg-green-50 text-green-800 rounded p-3">{{ notice }}</p>
 
       <section class="bg-white rounded-lg shadow p-4">
-        <p class="text-gray-600 mb-3">毎朝 6 時に一番星から読み直し、前の版から変わっていれば前の日のデータとして残します。いちばん上がこの月の最終データです。売上の条件を当てはめる前の、一番星そのままの数字です。</p>
+        <p class="text-gray-600 mb-3">毎朝 7 時に一番星から読み直し、前の版から変わっていれば前の日のデータとして残します。いちばん上がこの月の最終データです。売上の条件を当てはめる前の、一番星そのままの数字です。</p>
         <p v-if="loading" class="py-6 text-center text-gray-500">読み込み中...</p>
         <p v-else-if="!versions.length" class="py-6 text-center text-gray-500">この月の記録はまだありません</p>
         <table v-else class="w-full">

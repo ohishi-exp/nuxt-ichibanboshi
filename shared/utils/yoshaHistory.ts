@@ -30,21 +30,40 @@ export interface HistoryRun {
 export interface NotifyTarget { kind: 'recipient' | 'channel', id: string, name: string }
 
 const signedText = (n: number) => `${n > 0 ? '+' : n === 0 ? '±' : ''}${n.toLocaleString('ja-JP')}`
-/** 通知の文 */
-export function runText(run: Pick<HistoryRun, 'date' | 'failed' | 'changed'>, officeName: (id: number) => string): string {
+export interface NotifyNumbers { office: string, people: { name: string, v: [number, number, number] }[] }
+
+const won = (n: number) => Math.round(n / 1000).toLocaleString('ja-JP')
+const line = (name: string, v: readonly number[]) => `${name} ${v[0]!.toLocaleString('ja-JP')}台 ${won(v[1]!)} (${won(v[2]!)})`
+const add = (list: readonly (readonly number[])[]) => list.reduce<number[]>((a, v) => a.map((x, i) => x + v[i]!), [0, 0, 0])
+
+/** 営業所ごとの数字。`people` なら担当も並べる */
+function block(title: string, offices: readonly NotifyNumbers[], people: boolean): string[] {
+  const used = offices.map(o => ({ ...o, people: o.people.filter(p => p.v.some(Boolean)) })).filter(o => o.people.length)
+  if (!used.length) return ['', `■ ${title}`, '売上はありません']
+  const total = (o: NotifyNumbers) => add(o.people.map(p => p.v))
+  return ['', `■ ${title}`, ...used.flatMap(o => [
+    line(people ? `【${o.office}】` : o.office, total(o)),
+    ...(people && o.people.length > 1 ? o.people.map(p => `　${line(p.name, p.v)}`) : []),
+    ...(people && o.people.length === 1 ? [`　${o.people[0]!.name}`] : []),
+  ]), line('合計', add(used.map(total)))]
+}
+
+/** 通知の文。画面を開かなくても分かるように、前の日の分とその月の累計の数字をそのまま書く */
+export function runText(run: Pick<HistoryRun, 'date' | 'failed' | 'changed'>, day: readonly NotifyNumbers[], month: readonly NotifyNumbers[], officeName: (id: number) => string): string {
   const [, m, d] = run.date.split('-').map(Number)
-  const diffs = run.changed.filter(c => c.diff)
-  const first = run.changed.length - diffs.length
+  // その日の売上が増えるのは当たり前なので、前の月の直しだけを知らせる
+  const late = run.changed.filter(c => c.diff && c.month !== run.date.slice(0, 7))
   return [
-    `一番星の読み込み (${m}/${d} 分)`,
-    ...(run.failed.length ? [`★ 読み込めなかったもの ${run.failed.length} 件`, ...run.failed.slice(0, 10).map((f) => {
-      const [month, office] = f.split('/')
-      return `・${month!.slice(0, 4)}年${Number(month!.slice(5))}月 ${Number(office) ? officeName(Number(office)) : office}`
-    }), ...(run.failed.length > 10 ? [`・ほか ${run.failed.length - 10} 件`] : [])] : ['読み込みは全部できました']),
-    ...(diffs.length ? ['変わった月:', ...diffs.map(c => `・${c.month.slice(0, 4)}年${Number(c.month.slice(5))}月 ${signedText(c.diff![0])}件 / ${signedText(c.diff![1])}円`)] : []),
-    ...(first ? [`はじめて記録した月: ${first} か月`] : []),
-    ...(run.changed.length ? [] : ['前の日から変わったところはありません']),
-    'https://ichibanboshi.ippoan.org/yosha/history',
+    `傭車 ${m}/${d} 分　台数 金額(差益) 千円`,
+    ...(run.failed.length
+      ? [`★ 読み込めなかったもの ${run.failed.length} 件 (前の数字のままです)`, ...run.failed.slice(0, 10).map((f) => {
+          const [month, office] = f.split('/')
+          return `・${Number(month!.slice(5))}月 ${Number(office) ? officeName(Number(office)) : office}`
+        })]
+      : []),
+    ...block(`${m}/${d} の売上`, day, false),
+    ...block(`${m}月の累計`, month, true),
+    ...(late.length ? ['', '■ 前の月の直し (一番星のまま)', ...late.map(c => `${Number(c.month.slice(5))}月 ${signedText(c.diff![0])}件 ${signedText(c.diff![1])}円`)] : []),
   ].join('\n')
 }
 

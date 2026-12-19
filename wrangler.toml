@@ -53,7 +53,7 @@ service = "ichibanboshi-ichiban"
 binding = "URIAGE_R2"
 bucket_name = "ichibanboshi-uriage-apac"
 
-# 毎朝 6 時 (日本時間) に最近の月を再計算し、変わった月の明細を前の日のデータとして R2 に残して LINE WORKS で知らせる
+# 毎朝 7 時 (日本時間) に最近の月を再計算し、変わった月の明細を前の日のデータとして R2 に残して LINE WORKS で知らせる
 # (server/plugins/yoshaDaily.ts)。夜は社内サーバーのバックアップと重なるので避ける
 [triggers]
-crons = ["0 21 * * *"]
+crons = ["0 22 * * *"]

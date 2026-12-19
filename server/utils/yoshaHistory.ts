@@ -1,5 +1,5 @@
 import type { H3Event } from 'h3'
-import type { HistoryRun, HistoryVersion, MonthChange } from '#shared/utils/yoshaHistory'
+import type { HistoryRun, HistoryVersion, MonthChange, NotifyNumbers } from '#shared/utils/yoshaHistory'
 import type { YoshaRow } from '#shared/utils/yoshaRules'
 
 /**
@@ -114,7 +114,7 @@ export async function recalcMonths(env: HistoryEnv, months: readonly string[]): 
   return failed
 }
 
-/** 毎朝 6 時の実行: 最近の月を作り直し、去年度からの全部の月を前の版と比べ、前の日のデータとして残して知らせる */
+/** 毎朝 7 時の実行: 最近の月を作り直し、去年度からの全部の月を前の版と比べ、前の日のデータとして残して知らせる */
 export async function runDaily(env: HistoryEnv, now: Date): Promise<HistoryRun> {
   const date = jstDate(new Date(now.getTime() - 24 * 3600_000))
   const month = date.slice(0, 7)
@@ -131,7 +131,7 @@ export async function runDaily(env: HistoryEnv, now: Date): Promise<HistoryRun> 
       failed.push(`${m}/保存`)
     }
   }
-  const notifyFailed = await notifyAll(env, runText({ date, failed, changed }, officeNameOf)).catch(() => ['宛先の設定'])
+  const notifyFailed = await dailyText(env, { date, failed, changed }).then(text => notifyAll(env, text)).catch(() => ['通知の作成'])
   const run: HistoryRun = { at: now.toISOString(), date, months, failed, changed, notifyFailed }
   await historyBucket(env).put(RUN_KEY, JSON.stringify(run), json)
   return run
@@ -154,3 +154,20 @@ export async function loadVersionRows(env: HistoryEnv, v: HistoryVersion, skip: 
 }
 
 const officeNameOf = (id: number) => YOSHA_OFFICES.find(o => o.id === id)?.name ?? String(id)
+
+/** 通知の文を、今の明細と売上の条件から作る (数字は傭車の表と同じ) */
+export async function dailyText(env: HistoryEnv, run: Pick<HistoryRun, 'date' | 'failed' | 'changed'>): Promise<string> {
+  const bucket = historyBucket(env)
+  const month = run.date.slice(0, 7)
+  const [y, m] = month.split('-').map(Number)
+  const [{ rules }, { blocks }] = await Promise.all([loadRulesFrom(bucket), loadYearFrom(bucket, m! >= 4 ? y! : y! - 1, month)])
+  const placed = placeBlocks(rules, blocks)
+  const numbers = (list: typeof placed): NotifyNumbers[] => {
+    const { rows } = sumTable(list, false, false)
+    return YOSHA_OFFICES.map(o => ({
+      office: o.name,
+      people: rows.filter(r => r.office === o.id).map(r => ({ name: r.person, v: r.all })).sort((a, b) => b.v[1] - a.v[1]),
+    }))
+  }
+  return runText(run, numbers(placed.filter(x => x.p.row.d === run.date)), numbers(placed), officeNameOf)
+}

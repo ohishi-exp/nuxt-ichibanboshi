@@ -1,6 +1,6 @@
 import type { HistoryEnv } from '../utils/yoshaHistory'
 
-/** wrangler.toml の `[triggers] crons` から毎朝 6 時に呼ばれる */
+/** wrangler.toml の `[triggers] crons` から毎朝 7 時に呼ばれる */
 export default defineNitroPlugin((nitroApp) => {
   nitroApp.hooks.hook('cloudflare:scheduled', ({ env, context }) => {
     context.waitUntil(runDaily(env as HistoryEnv, new Date()).then(

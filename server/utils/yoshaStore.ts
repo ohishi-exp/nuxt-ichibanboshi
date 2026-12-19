@@ -14,8 +14,11 @@ interface R2 {
 export const yoshaBucket = (event: H3Event) => getUnchinR2Bucket(event) as unknown as R2
 
 /** 設定と版 (etag)。まだ保存していなければ初期値と空の版 */
-export async function loadYoshaRules(event: H3Event): Promise<{ rules: YoshaRules, version: string }> {
-  const obj = await yoshaBucket(event).get(RULES_KEY)
+export const loadYoshaRules = (event: H3Event) => loadRulesFrom(yoshaBucket(event))
+
+/** ログインの無い定時の実行からも使う */
+export async function loadRulesFrom(bucket: Pick<R2, 'get'>): Promise<{ rules: YoshaRules, version: string }> {
+  const obj = await bucket.get(RULES_KEY)
   if (!obj) return { rules: structuredClone(DEFAULT_YOSHA_RULES), version: '' }
   // 読めない設定を初期値で黙って置き換えない (上書き保存で判断が消えるため)
   const saved = JSON.parse(await obj.text()) as YoshaRules
@@ -33,7 +36,7 @@ export async function saveYoshaRules(event: H3Event, rules: YoshaRules, version:
 }
 
 /** 1 か月 × 1 営業所の明細。再計算がまだなら null */
-async function loadRows(bucket: R2, month: string, office: number): Promise<YoshaRow[] | null> {
+async function loadRows(bucket: Pick<R2, 'get'>, month: string, office: number): Promise<YoshaRow[] | null> {
   const obj = await bucket.get(`yosha/${month}/eigyosho-${office}.ndjson.gz`)
   if (!obj) return null
   const text = await new Response(obj.body.pipeThrough(new DecompressionStream('gzip'))).text()
@@ -41,8 +44,9 @@ async function loadRows(bucket: R2, month: string, office: number): Promise<Yosh
 }
 
 /** 年度 (まだ来ていない月は除く) の明細を全営業所ぶん読む。`missing` は明細がまだ無い月。`only` を渡すとその月だけ */
-export async function loadYoshaYear(event: H3Event, fy: number, only?: string): Promise<{ months: string[], missing: string[], blocks: YoshaBlock[] }> {
-  const bucket = yoshaBucket(event)
+export const loadYoshaYear = (event: H3Event, fy: number, only?: string) => loadYearFrom(yoshaBucket(event), fy, only)
+
+export async function loadYearFrom(bucket: Pick<R2, 'get'>, fy: number, only?: string): Promise<{ months: string[], missing: string[], blocks: YoshaBlock[] }> {
   const now = new Date(Date.now() + 9 * 3600_000).toISOString().slice(0, 7)
   const months = fiscalMonths(fy).filter(m => m <= now && (!only || m === only))
   const jobs = months.flatMap(month => YOSHA_OFFICES.map(o => ({ month, office: o.id as number })))
