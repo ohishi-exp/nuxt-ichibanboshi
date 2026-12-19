@@ -2,6 +2,7 @@
 /** 共有フォルダの「売上日計表」(月ごとの Excel) の、日ごとの傭車の表に集計を書き込む。ファイルはこのパソコンの中で読み書きし、書き込んだときだけ控えをサーバーに残す */
 import holidayJp from '@holiday-jp/holiday_jp'
 import type { BackupKind } from '#shared/utils/excelBackup'
+import type { WriteNotice } from '#shared/utils/excelWriteNotice'
 import type { CarSectionsRes } from '#shared/utils/carSections'
 import type { IgnoredSale, JishaRow, JishaSum } from '#shared/utils/jisha'
 import type { JishaChange, JishaDays, JishaPlan } from '#shared/utils/jishaExcel'
@@ -45,6 +46,8 @@ const untilToday = (days: number[]) => days.filter(d => `${month.value}-${String
 const busy = ref('')
 const error = ref('')
 const done = ref('')
+/** 比べたときの傭車の集計 (通知に使う) */
+let dayRowsNow: DayRow[] = []
 /** 読んだときのファイル。書く直前に変わっていないか確かめる */
 let opened: { bytes: Uint8Array<ArrayBuffer>, modified: number } | null = null
 
@@ -118,6 +121,7 @@ async function compare(refresh = true) {
     }
     bookMonth.value = readBookMonth(files)
     opened = { bytes, modified: file.lastModified }
+    dayRowsNow = res.rows
     plan.value = planDays(columns, res.rows, lastDay.value)
     gap.value = diffMonth(columns, res.rows)
   } catch (e) {
@@ -231,6 +235,8 @@ async function write() {
   const list = selected.value
   const ownList = ownSelected.value
   const total = count.value
+  const overwrite = overwriteCount.value
+  const notice = (stamp: string): WriteNotice => ({ stamp, month: month.value, file: h.name, count: total, overwrite, days: noticeDays([...new Set([...list, ...ownList].map(c => c.day))], dayRowsNow, ownPlan.value?.amounts ?? []) })
   const days = [...new Set([...list, ...ownList].map(c => c.day))].sort((a, b) => a - b).join('・')
   const warn = overwriteCount.value ? `\n\n【注意】すでに数字が入っている ${overwriteCount.value} か所を上書きします。${erasedCount.value ? `そのうち ${erasedCount.value} か所は、集計に無いので 0 になります。` : ''}` : ''
   const other = wrongMonth.value ? `【月が違います】この Excel の中の日付は ${monthText(bookMonth.value!)} です。${monthText(month.value)} の数字を書き込もうとしています。\n\n` : ''
@@ -261,6 +267,8 @@ async function write() {
     const kept = await backup('after', h.name, after, stamp).then(() => true, () => false)
     if (!kept) done.value += ' (書いた後の控えだけ、サーバーに残せませんでした。書き込みは終わっています)'
     backups.value++
+    const told = await $fetch<{ failed: string[] }>('/api/excel-backup/notify', { method: 'POST', body: notice(stamp) }).then(r => !r.failed.length, () => false)
+    if (!told) done.value += ' (LINE WORKS の通知は送れませんでした。書き込みは終わっています)'
     busy.value = ''
     const was = gap.value
     await compare(false)
