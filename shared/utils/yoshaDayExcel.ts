@@ -1,7 +1,8 @@
 /**
  * 社内の「売上日計表」(月ごとの Excel) の、日ごとの傭車の表を読み書きする。
- * シートは「本社傭車」など営業所ごと。1 行 = 1 日 (5 行目が 1 日)、担当ごとに 11 列:
+ * シートは「本社傭車」など営業所ごと。1 行 = 1 日、担当ごとに 11 列:
  *   台数 自社・傭車・計(式) / 売上 自社・荷主(式)・計・累計(式) / 傭車費 自社・傭車(式)・計 / 差益(式)
+ * 場所は、A 列の「日付」の見出しから探す (上に担当名、下に「自社・傭車…」、その下に 1〜31 日)。行や担当の列が増えても追える。
  * 手で入れる 5 つ (台数 自社・傭車、売上 計、傭車費 自社・計) だけを書く。式・書式・ほかのシートには触らない。
  *
  * Excel のファイルは zip なので、中の XML を文字のまま直す (ライブラリで作り直すと図や書式が落ちるため)。
@@ -15,7 +16,9 @@ export type ZipFiles = Record<string, Uint8Array>
 /** 担当の先頭の列からの位置 ([`DayValues`] の順) */
 const OFFSETS = [0, 1, 5, 7, 9] as const
 export const DAY_ITEMS = ['台数 自社', '台数 傭車', '売上', '傭車費 自社', '傭車費 計'] as const
-const FIRST_ROW = 4
+/** 11 列の見出し。違う語が入っていたら担当の列とみなさない (並びが変わったシートに間違って書かないため)。
+ * 空欄のままの月があるので空欄は許すが、「傭車・荷主・傭車」の 3 つは要る。null は見ない */
+const labels = (own: string) => [own, '傭車', '計', own, '荷主', '計', null, own, '傭車', '計'] as const
 const SHEETS: [RegExp, number][] = [[/^本社傭車$/, 1], [/^佐賀傭車$/, 8], [/^諸富傭車$/, 10], [/^北九州?傭車$/, 7], [/^広島傭車$/, 11], [/^大阪傭車$/, 6], [/^宮崎傭車$/, 9], [/^釧路傭車$/, 14], [/^帯広$/, 5]]
 /** 帯広だけは 1 枚のシートの途中 (G 列) から同じ 11 列が並び、担当の見出しが無い。見出しの語も「自社」でなく「営業所」 */
 const OBIHIRO = { office: 5, col: 7, person: '三井', unit: '営業所' }
@@ -42,17 +45,18 @@ export function dayPerson(office: number, header: string): string {
 }
 
 interface Cell { col: number, value: string | number | null, /** ほかのセルを見る式 (上書きしない) */ linked: boolean }
-const rowRe = (row: number) => new RegExp(`(<row r="${row}"(?:\\s[^>]*)?>)([\\s\\S]*?)(</row>)`)
+const rowRe = (row: number) => new RegExp(`(<row(?=\\s)[^>]*\\sr="${row}"[^>]*(?<!/)>)([\\s\\S]*?)(</row>)`)
 const cellRe = /<c r="([A-Z]+)\d+"([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g
 
 function readRow(xml: string, row: number, strings: string[]): Map<number, Cell> {
   const out = new Map<number, Cell>()
   for (const m of (rowRe(row).exec(xml)?.[2] ?? '').matchAll(cellRe)) {
     const body = m[3] ?? ''
-    const raw = /<v>([\s\S]*?)<\/v>/.exec(body)?.[1]
+    const inline = /<is>([\s\S]*?)<\/is>/.exec(body)?.[1]
+    const raw = inline ? [...inline.matchAll(/<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/g)].map(t => t[1]).join('') : /<v>([\s\S]*?)<\/v>/.exec(body)?.[1]
     const type = attr(m[2]!, 't')
     const f = /<f(\s[^>]*)?(?:\/>|>([\s\S]*?)<\/f>)/.exec(body)
-    const value = raw === undefined ? null : type === 's' ? strings[Number(raw)] ?? '' : type ? unescape(raw) : Number(raw)
+    const value = raw === undefined ? null : type === 's' ? strings[Number(raw)] ?? '' : type && type !== 'n' ? unescape(raw) : Number(raw)
     const col = colNumber(m[1]!)
     // 「=133900+140000+1」のような、数字だけの手計算の式は入力と同じに扱う
     out.set(col, { col, value, linked: !!f && (!!f[1] || /[A-Za-z]/.test(f[2] ?? '')) })
@@ -61,7 +65,9 @@ function readRow(xml: string, row: number, strings: string[]): Map<number, Cell>
 }
 
 /** 1 担当の列 */
-export interface DayColumn { sheet: string, path: string, office: number, header: string, person: string, col: number, /** 日 → 今の数字 */ days: Map<number, DayValues>, /** 式が入っていて書けない「列の位置|日」 */ locked: Set<string> }
+export interface DayColumn { sheet: string, path: string, office: number, header: string, person: string, col: number, /** 日 → 行 */ rowOf: Map<number, number>, /** 日 → 今の数字 */ days: Map<number, DayValues>, /** 式が入っていて書けない「列の位置|日」 */ locked: Set<string> }
+
+const squashText = (v: unknown) => (typeof v === 'string' ? v.replace(/[\s\u3000]/g, '') : '')
 
 /** シートの名前と中身の場所 */
 function sheetsOf(files: ZipFiles): { sheet: string, path: string }[] {
@@ -89,25 +95,35 @@ export function readDayBook(files: ZipFiles): DayColumn[] {
     const office = SHEETS.find(([re]) => re.test(sheet))?.[1]
     if (!office) continue
     const xml = dec(files[path])
-    const heads = readRow(xml, 2, strings)
-    const units = readRow(xml, 4, strings)
-    const rows = Array.from({ length: 31 }, (_, i) => readRow(xml, FIRST_ROW + 1 + i, strings))
+    const numbers = [...xml.matchAll(/<row(?=\s)[^>]*\sr="(\d+)"/g)].map(m => Number(m[1])).filter(n => n <= 80)
+    const rows = new Map(numbers.map(n => [n, readRow(xml, n, strings)]))
+    const top = numbers.find(n => squashText(rows.get(n)!.get(1)?.value) === '日付')
+    if (!top) continue
+    const heads = rows.get(top - 1) ?? new Map<number, Cell>()
+    const units = rows.get(top + 1) ?? new Map<number, Cell>()
+    const rowOf = new Map<number, number>()
+    for (const n of numbers) {
+      const d = rows.get(n)!.get(1)?.value
+      if (n > top && typeof d === 'number' && d === rowOf.size + 1 && d <= 31) rowOf.set(d, n)
+    }
     const own = office === OBIHIRO.office ? OBIHIRO.unit : '自社'
     const people = office === OBIHIRO.office ? [{ col: OBIHIRO.col, value: OBIHIRO.person }] : [...heads.values()]
     for (const h of people) {
       if (typeof h.value !== 'string' || /合計/.test(h.value)) continue
       const person = dayPerson(office, h.value)
-      // 列の並びが思っているものと違うシートには書かない
-      if (!person || units.get(h.col)?.value !== own || units.get(h.col + 1)?.value !== '傭車' || units.get(h.col + 7)?.value !== own) continue
-      const c: DayColumn = { sheet, path, office, header: h.value.replace(/[\s\u3000]+/g, ''), person, col: h.col, days: new Map(), locked: new Set() }
-      rows.forEach((r, i) => {
-        if (r.get(1)?.value !== i + 1) return
-        c.days.set(i + 1, OFFSETS.map((o, k) => {
-          const x = r.get(h.col + o)
-          if (x?.linked) c.locked.add(`${k}|${i + 1}`)
+      const at = h.col
+      if (!person || !labels(own).every((l, k) => {
+        const t = squashText(units.get(at + k)?.value)
+        return l === null || t === l || (!t && ![1, 4, 8].includes(k))
+      })) continue
+      const c: DayColumn = { sheet, path, office, header: h.value.replace(/[\s\u3000]+/g, ''), person, col: at, rowOf, days: new Map(), locked: new Set() }
+      for (const [day, n] of rowOf) {
+        c.days.set(day, OFFSETS.map((o, k) => {
+          const x = rows.get(n)!.get(at + o)
+          if (x?.linked) c.locked.add(`${k}|${day}`)
           return typeof x?.value === 'number' ? x.value : 0
         }) as DayValues)
-      })
+      }
       out.push(c)
     }
   }
@@ -124,7 +140,7 @@ export function planDays(columns: readonly DayColumn[], rows: readonly DayRow[],
   const groups = new Map<string, DayColumn[]>()
   for (const c of columns) groups.set(`${c.office}|${c.person}`, [...(groups.get(`${c.office}|${c.person}`) ?? []), c])
   for (const r of rows) {
-    if (!groups.has(`${r.office}|${r.person}`)) skipped.add(`${YOSHA_OFFICES.find(o => o.id === r.office)?.name ?? ''} ${r.person}: Excel に列がありません`)
+    if (!groups.has(`${r.office}|${r.person}`)) skipped.add(`${YOSHA_OFFICES.find(o => o.id === r.office)?.name ?? ''} ${r.person}: Excel に書ける列がありません (シート名・担当名・列の並びを確かめてください)`)
   }
   const changes: DayChange[] = []
   for (const group of groups.values()) {
@@ -135,6 +151,9 @@ export function planDays(columns: readonly DayColumn[], rows: readonly DayRow[],
       continue
     }
     const column = used[0] ?? group[0]!
+    for (const r of rows) {
+      if (r.office === column.office && r.person === column.person && r.day <= lastDay && !column.days.has(r.day)) skipped.add(`${column.sheet} ${column.header} ${r.day}日: 日付の行が見つかりません`)
+    }
     for (const [day, before] of column.days) {
       if (day > lastDay) continue
       const after = ours.get(`${column.office}|${column.person}|${day}`) ?? [0, 0, 0, 0, 0]
@@ -185,7 +204,7 @@ export function applyDays(files: ZipFiles, changes: readonly DayChange[]): ZipFi
   const bySheet = new Map<string, Map<string, number>>()
   for (const { column, day, before, after } of changes) {
     const cells = bySheet.get(column.path) ?? new Map<string, number>()
-    after.forEach((v, k) => { if (v !== before[k]) cells.set(`${colName(column.col + OFFSETS[k]!)}${FIRST_ROW + day}`, v) })
+    after.forEach((v, k) => { if (v !== before[k]) cells.set(`${colName(column.col + OFFSETS[k]!)}${column.rowOf.get(day)!}`, v) })
     bySheet.set(column.path, cells)
   }
   for (const [path, cells] of bySheet) out[path] = enc(setNumbers(dec(files[path]), cells))

@@ -75,6 +75,30 @@ function toggle() {
         </li>
       </ol>
       <p class="mt-3 text-gray-600">書き換えるのは「本社傭車」「帯広」などの日ごとの表の、台数 (自社・傭車)・売上・傭車費 (自社・計) だけです。合計などの式、書式、ほかのシートは変わりません。間違えたときは、ダウンロードにある控えのファイルで元に戻せます。</p>
+      <div class="mt-3 grid gap-3 md:grid-cols-2">
+        <div class="border border-green-300 bg-green-50 rounded p-3">
+          <h3 class="font-semibold text-green-900 mb-1">Excel をこう変えても大丈夫</h3>
+          <ul class="list-disc pl-5 space-y-0.5">
+            <li>シートの順番を変える、ほかのシートを足す・消す</li>
+            <li>担当の列 (11 列のまとまり) を足す・入れ替える</li>
+            <li>表の上に行を足す、色・罫線・列の幅を変える</li>
+            <li>ファイルの名前や置き場所を変える (選び直すだけ)</li>
+          </ul>
+        </div>
+        <div class="border border-amber-400 bg-amber-50 rounded p-3">
+          <h3 class="font-semibold text-amber-900 mb-1">制限 (変えると書けなくなるもの)</h3>
+          <ul class="list-disc pl-5 space-y-0.5">
+            <li><strong>シートの名前</strong>: 本社傭車・佐賀傭車・諸富傭車・北九傭車・広島傭車・大阪傭車・宮崎傭車・釧路傭車・帯広</li>
+            <li><strong>担当の名前の見出し</strong>: 一番星の担当と同じ名字にする</li>
+            <li><strong>11 列の並び</strong>: 途中に列を足す・消す・入れ替えるのは不可。A 列は「日付」と 1〜31 のまま</li>
+            <li>1 人を 2 つの列に分けて、両方に数字がある人 (山﨑3・山﨑5 など) には書けない</li>
+            <li>1 つのファイルは 1 か月分。月は「売上実績」の B4 の日付で確かめる</li>
+            <li>.xlsx だけ。パスワード付きや、だれかが Excel で開いているときは書けない</li>
+            <li>パソコンの Chrome か Edge だけ</li>
+          </ul>
+          <p class="mt-2">書けない所は飛ばし、「この月で書けないもの」に理由を出します。</p>
+        </div>
+      </div>
     </template>
   </section>
 </template>
