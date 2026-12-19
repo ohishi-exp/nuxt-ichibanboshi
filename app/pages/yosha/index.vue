@@ -27,7 +27,10 @@ const today = new Date()
 const thisFy = today.getMonth() >= 3 ? today.getFullYear() : today.getFullYear() - 1
 const fy = ref(thisFy)
 const fyOptions = Array.from({ length: 4 }, (_, i) => thisFy - i)
+/** 0 = 全部、BRANCHES = 本社以外 */
 const office = ref(0)
+const HONSHA = 1
+const BRANCHES = -1
 const view = ref<'ours' | 'excel' | 'diff'>('ours')
 const onlyLarge = ref(false)
 /** 支払 0 円の行を数えない / 実費を除く */
@@ -128,7 +131,7 @@ watch(excelYear, (y) => { if (!y) { view.value = 'ours'; onlyLarge.value = false
 
 // ── 表 ──
 interface Cell { ours: Triple, oursInner: [number, number], ex: Triple, exInner: [number, number], hasExcel: boolean }
-interface Line { key: string, name: string, kind: 'person' | 'office' | 'out' | 'total', office: number, cells: Cell[], sum: Cell }
+interface Line { key: string, name: string, kind: 'person' | 'office' | 'out' | 'total', office: number, cells: Cell[], sum: Cell, /** 担当が 1 人だけの営業所 (印刷では計を省き、担当の横に営業所名を出す) */ solo?: boolean }
 
 const months = computed(() => fiscalMonths(fy.value))
 const empty = (hasExcel = false): Cell => ({ ours: [0, 0, 0], oursInner: [0, 0], ex: [0, 0, 0], exInner: [0, 0], hasExcel })
@@ -165,8 +168,9 @@ const lines = computed<Line[]>(() => {
   }
   const out: Line[] = []
   const all = months.value.map(m => empty(excelMonths.value.has(m)))
+  const branch = months.value.map(m => empty(excelMonths.value.has(m)))
   for (const o of YOSHA_OFFICES) {
-    if (office.value && office.value !== o.id) continue
+    if (office.value === BRANCHES ? o.id === HONSHA : office.value && office.value !== o.id) continue
     const persons = [...(people.get(o.id) ?? [])].map((name): Line => {
       const cells = months.value.map((m) => {
         const c = empty(excelMonths.value.has(m))
@@ -186,10 +190,16 @@ const lines = computed<Line[]>(() => {
     if (!persons.length && !outCells) continue
     const total = months.value.map(m => empty(excelMonths.value.has(m)))
     for (const p of persons) p.cells.forEach((c, i) => addTo(total[i], c))
-    total.forEach((c, i) => addTo(all[i], c))
-    out.push(...persons, { key: `t${o.id}`, name: `${o.name}計`, kind: 'office', office: o.id, cells: total, sum: sumOf(total) })
+    total.forEach((c, i) => {
+      addTo(all[i], c)
+      if (o.id !== HONSHA) addTo(branch[i], c)
+    })
+    const solo = persons.length === 1
+    if (solo) persons[0]!.solo = true
+    out.push(...persons, { key: `t${o.id}`, name: `${o.name}計`, kind: 'office', office: o.id, cells: total, sum: sumOf(total), solo })
     if (outCells && view.value === 'ours') out.push({ key: `f${o.id}`, name: '外した分', kind: 'out', office: o.id, cells: outCells, sum: sumOf(outCells) })
   }
+  if (office.value <= 0 && out.length) out.push({ key: 'branch', name: '営業所計', kind: 'total', office: 0, cells: branch, sum: sumOf(branch) })
   if (!office.value && out.length) out.push({ key: 'all', name: '合計', kind: 'total', office: 0, cells: all, sum: sumOf(all) })
   return out
 })
@@ -214,7 +224,7 @@ const officeName = (id: number) => YOSHA_OFFICES.find(o => o.id === id)?.name ??
 // ── 印刷 (A3 横。全部の月を幅に収め、1 枚に 20 担当ほど) ──
 const printTitle = computed(() => [
   `傭車 台数・売上 ${fy.value}年度`,
-  office.value ? officeName(office.value) : '全営業所',
+  office.value === BRANCHES ? '営業所 (本社以外)' : office.value ? officeName(office.value) : '全営業所',
   { ours: '集計', excel: 'Excel', diff: '差異 (集計 − Excel)' }[view.value],
   noJippi.value ? '実費を除く' : '',
   noZero.value ? '支払 0 円の行を除く' : '',
@@ -225,14 +235,22 @@ const lastMonth = computed(() => months.value.reduce((last, _, i) =>
   shownLines.value.some(l => (view.value !== 'excel' && l.cells[i]!.ours[0] && (view.value === 'ours' || l.cells[i]!.hasExcel)) || (view.value !== 'ours' && l.cells[i]!.ex[0])) ? i : last, -1))
 const hideInPrint = (i: number) => i < 12 && i > lastMonth.value
 
-/** 1 行の高さ。枚数を決めてから、その枚数の紙をできるだけ使う (文字は行の高さに合わせる) */
-const printRow = computed(() => {
-  const per = 20
-  const lines = shownLines.value.length
-  const pages = Math.max(1, Math.ceil(lines / per))
-  const rows = Math.ceil(lines / pages) * 3 + 3
-  return `${Math.min(5.2, 264 / (rows + (pages > 1 ? 3 : 0))).toFixed(2)}mm`
+/** 印刷は本社と営業所で紙を分ける。行の高さはそれぞれの行数で決める (文字は行の高さに合わせる) */
+const isHonsha = (l: Line) => l.office === HONSHA
+const skipInPrint = (l: Line) => l.kind === 'office' && !!l.solo
+const firstBranch = computed(() => (shownLines.value.some(isHonsha) ? shownLines.value.find(l => !isHonsha(l))?.key : undefined))
+function rowHeight(lines: number): number {
+  const pages = Math.max(1, Math.ceil(lines / 21))
+  const rows = Math.ceil(lines / pages) * 3 + 2
+  return Math.min(6.4, 264 / (rows + (pages > 1 ? 3 : 0)))
+}
+const printRows = computed(() => {
+  const n = (f: (l: Line) => boolean) => shownLines.value.filter(l => !skipInPrint(l) && f(l)).length
+  return { honsha: rowHeight(n(isHonsha)), branch: rowHeight(n(l => !isHonsha(l))) }
 })
+/** 文字の上限。12 か月ぶん出すときは幅が足りなくなるので小さくする */
+const printFont = computed(() => `${Math.min(11.5, 9.2 * 12 / Math.max(1, lastMonth.value + 1)).toFixed(1)}pt`)
+const mm = (v: number) => `${v.toFixed(2)}mm`
 function printTable() { window.print() }
 // 用紙の指定 (@page) はこの画面を開いている間だけ入れる (ほかの画面は main.css の A4 横)
 useHead({ style: [{ innerHTML: '@media print { @page { size: A3 landscape; margin: 8mm; } }', tagPriority: 'low' }] })
@@ -321,6 +339,7 @@ const detailGroups = computed(() => {
         <label>営業所:
           <select v-model="office" class="border rounded px-2 py-1 ml-1">
             <option :value="0">全部</option>
+            <option :value="BRANCHES">営業所 (本社以外)</option>
             <option v-for="o in YOSHA_OFFICES" :key="o.id" :value="o.id">{{ o.name }}</option>
           </select>
         </label>
@@ -409,7 +428,7 @@ const detailGroups = computed(() => {
           {{ onlyLarge ? '大きくずれている担当はいません' : 'この年度の集計はありません' }}
         </p>
         <div v-else class="yosha-scroll overflow-auto max-h-[80vh]">
-          <table class="yosha-table text-sm whitespace-nowrap border-separate border-spacing-0" :style="{ '--row': printRow }">
+          <table class="yosha-table text-sm whitespace-nowrap border-separate border-spacing-0" :style="{ '--row': mm(Math.min(printRows.honsha, printRows.branch)), '--font': printFont }">
             <thead>
               <tr>
                 <th rowspan="2" class="sticky left-0 top-0 z-30 bg-gray-100 px-2 py-1 text-left border-b w-24 min-w-24">担当</th>
@@ -426,7 +445,12 @@ const detailGroups = computed(() => {
                 </template>
               </tr>
             </thead>
-            <tbody v-for="l in shownLines" :key="l.key">
+            <tbody
+              v-for="l in shownLines"
+              :key="l.key"
+              :class="[skipInPrint(l) && 'no-print', l.key === firstBranch && 'yosha-break']"
+              :style="{ '--row': mm(isHonsha(l) ? printRows.honsha : printRows.branch) }"
+            >
               <template v-if="l">
                 <tr
                   v-for="(item, k) in ITEMS"
@@ -439,7 +463,8 @@ const detailGroups = computed(() => {
                       :to="`/person/${encodeURIComponent(l.name)}?from=${months[0]}&to=${months[11]}`"
                       class="text-blue-700 hover:underline"
                     >{{ l.name }}</NuxtLink>
-                    <template v-else>{{ l.name }}</template>
+                    <span v-if="l.kind === 'person' && l.solo" class="yosha-solo hidden">({{ officeName(l.office) }})</span>
+                    <template v-if="l.kind !== 'person'">{{ l.name }}</template>
                   </td>
                   <td class="sticky left-24 z-10 bg-inherit px-2 border-r text-gray-600" :class="k === 2 && 'border-b'">{{ item }}</td>
                   <template v-for="(c, i) in [...l.cells, l.sum]" :key="i">
@@ -516,11 +541,14 @@ const detailGroups = computed(() => {
   .yosha-table {
     width: 100%;
     border-collapse: collapse !important;
-    font-size: min(10.5pt, calc(var(--row) * 0.74));
+    font-size: min(var(--font), calc(var(--row) * 0.74));
     line-height: 1;
   }
   .yosha-table thead { display: table-header-group; }
-  .yosha-table tbody { break-inside: avoid; }
+  .yosha-table tbody { break-inside: avoid; font-size: min(var(--font), calc(var(--row) * 0.74)); }
+  .yosha-table tbody.yosha-break { break-before: page; }
+  .yosha-table tbody.no-print { display: none !important; }
+  .yosha-solo { display: block !important; font-size: 0.8em; }
   .yosha-table :is(th, td) {
     position: static !important;
     width: auto !important;
