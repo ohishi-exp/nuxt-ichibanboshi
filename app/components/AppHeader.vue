@@ -34,6 +34,7 @@ interface NavLink {
 
 const NAV_LINKS: NavLink[] = [
   { to: '/', label: 'ダッシュボード', icon: '📊' },
+  { to: '/yosha', label: '傭車 台数・売上', icon: '🚛' },
   { to: '/unchin', label: '運賃リスト', icon: '🚚' },
   { to: '/unchin/customer-net', label: '得意先ネット', icon: '💰' },
   { to: '/unchin/alias-items', label: '品名グルーピング', icon: '🏷️' },
