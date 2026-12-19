@@ -168,6 +168,34 @@ export function planDays(columns: readonly DayColumn[], rows: readonly DayRow[],
   return { changes: changes.sort((a, b) => a.day - b.day), skipped: [...skipped] }
 }
 
+/** 1 担当の、月の合計の比べ [台数, 売上, 差益] */
+export interface MonthDiff { office: number, person: string, excel: [number, number, number], ours: [number, number, number], /** 数字が違う日 */ days: number[] }
+
+/** 今の Excel と集計を、担当ごとに月の合計で比べる。違う日がある担当だけ返す (営業所の順) */
+export function diffMonth(columns: readonly DayColumn[], rows: readonly DayRow[]): { people: MonthDiff[], excel: [number, number, number], ours: [number, number, number] } {
+  const zero = (): DayValues => [0, 0, 0, 0, 0]
+  const all = new Map<string, { office: number, person: string, excel: Map<number, DayValues>, ours: Map<number, DayValues> }>()
+  const at = (office: number, person: string) => {
+    const k = `${office}|${person}`
+    if (!all.has(k)) all.set(k, { office, person, excel: new Map(), ours: new Map() })
+    return all.get(k)!
+  }
+  // 2 列に分かれている人は足す
+  for (const c of columns) {
+    const m = at(c.office, c.person).excel
+    for (const [d, v] of c.days) m.set(d, (m.get(d) ?? zero()).map((x, i) => x + v[i]!) as DayValues)
+  }
+  for (const r of rows) at(r.office, r.person).ours.set(r.day, r.v)
+  const sum = (m: Map<number, DayValues>) => [...m.values()].reduce<[number, number, number]>((a, v) => [a[0] + v[0] + v[1], a[1] + v[2], a[2] + v[2] - v[4]], [0, 0, 0])
+  const order = (id: number) => YOSHA_OFFICES.findIndex(o => o.id === id)
+  const list = [...all.values()].map(x => ({
+    office: x.office, person: x.person, excel: sum(x.excel), ours: sum(x.ours),
+    days: [...new Set([...x.excel.keys(), ...x.ours.keys()])].filter(d => (x.ours.get(d) ?? zero()).some((v, i) => v !== (x.excel.get(d) ?? zero())[i])).sort((a, b) => a - b),
+  }))
+  const total = (k: 'excel' | 'ours') => list.reduce<[number, number, number]>((a, x) => [a[0] + x[k][0], a[1] + x[k][1], a[2] + x[k][2]], [0, 0, 0])
+  return { people: list.filter(x => x.days.length).sort((a, b) => order(a.office) - order(b.office) || b.ours[1] - a.ours[1]), excel: total('excel'), ours: total('ours') }
+}
+
 /** 1 シートの XML の、決めたセルの数字だけを差し替える */
 export function setNumbers(xml: string, values: ReadonlyMap<string, number>): string {
   const byRow = new Map<number, [string, number][]>()
