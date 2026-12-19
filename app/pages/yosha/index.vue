@@ -66,12 +66,10 @@ const excelYear = computed(() => excel.value?.years.find(y => y.fy === fy.value)
 /** Excel に 1 人でも数字がある月 (比べるのはこの月だけ) */
 const excelMonths = computed(() => new Set(Object.keys(excelYear.value?.cells ?? {}).map(k => k.split('|')[2])))
 
-async function onFile(ev: Event) {
-  const input = ev.target as HTMLInputElement
-  const file = input.files?.[0]
-  if (!file) return
+async function importExcel(file: File) {
   excelError.value = ''
   try {
+    if (!/\.xlsx$/i.test(file.name)) throw new Error(`「${file.name}」は .xlsx ではありません`)
     const { readSheet } = await import('read-excel-file/browser')
     const years = parseYoshaSheet(await readSheet(file))
     if (!years.length) throw new Error('「2026年度」のような年度の見出しが見つかりません')
@@ -82,9 +80,33 @@ async function onFile(ev: Event) {
     view.value = 'diff'
   } catch (e) {
     excelError.value = `Excel を読めませんでした: ${e instanceof Error ? e.message : String(e)}`
-  } finally {
-    input.value = ''
   }
+}
+
+async function onFile(ev: Event) {
+  const input = ev.target as HTMLInputElement
+  const file = input.files?.[0]
+  if (file) await importExcel(file)
+  input.value = ''
+}
+
+// ページのどこに落としても取り込む。子要素をまたぐたびに enter / leave が来るので数で見る
+const dragDepth = ref(0)
+const hasFile = (ev: DragEvent) => !!ev.dataTransfer?.types.includes('Files')
+function onDragEnter(ev: DragEvent) { if (hasFile(ev)) dragDepth.value++ }
+function onDragLeave(ev: DragEvent) { if (hasFile(ev)) dragDepth.value = Math.max(0, dragDepth.value - 1) }
+/** ここで止めないと、ブラウザがファイルを開いてしまう */
+function onDragOver(ev: DragEvent) {
+  if (!hasFile(ev)) return
+  ev.preventDefault()
+  ev.dataTransfer!.dropEffect = 'copy'
+}
+async function onDrop(ev: DragEvent) {
+  if (!hasFile(ev)) return
+  ev.preventDefault()
+  dragDepth.value = 0
+  const file = ev.dataTransfer?.files[0]
+  if (file) await importExcel(file)
 }
 
 function clearExcel() {
@@ -186,6 +208,35 @@ const worst = computed(() => lines.value.filter(l => l.kind === 'person').flatMa
 }).sort((a, b) => Math.abs(b.d) - Math.abs(a.d)))
 const showAllWorst = ref(false)
 
+/** 営業所の名前 */
+const officeName = (id: number) => YOSHA_OFFICES.find(o => o.id === id)?.name ?? ''
+
+// ── 印刷 (A3 横。全部の月を幅に収め、1 枚に 20 担当ほど) ──
+const printTitle = computed(() => [
+  `傭車 台数・売上 ${fy.value}年度`,
+  office.value ? officeName(office.value) : '全営業所',
+  { ours: '集計', excel: 'Excel', diff: '差異 (集計 − Excel)' }[view.value],
+  noJippi.value ? '実費を除く' : '',
+  noZero.value ? '支払 0 円の行を除く' : '',
+  '金額・差益は千円',
+].filter(Boolean).join('　'))
+/** まだ数字の無い、終わりの方の月は印刷に出さない (その分だけ文字と幅を広く使う) */
+const lastMonth = computed(() => months.value.reduce((last, _, i) =>
+  shownLines.value.some(l => (view.value !== 'excel' && l.cells[i]!.ours[0] && (view.value === 'ours' || l.cells[i]!.hasExcel)) || (view.value !== 'ours' && l.cells[i]!.ex[0])) ? i : last, -1))
+const hideInPrint = (i: number) => i < 12 && i > lastMonth.value
+
+/** 1 行の高さ。枚数を決めてから、その枚数の紙をできるだけ使う (文字は行の高さに合わせる) */
+const printRow = computed(() => {
+  const per = 20
+  const lines = shownLines.value.length
+  const pages = Math.max(1, Math.ceil(lines / per))
+  const rows = Math.ceil(lines / pages) * 3 + 3
+  return `${Math.min(5.2, 264 / (rows + (pages > 1 ? 3 : 0))).toFixed(2)}mm`
+})
+function printTable() { window.print() }
+// 用紙の指定 (@page) はこの画面を開いている間だけ入れる (ほかの画面は main.css の A4 横)
+useHead({ style: [{ innerHTML: '@media print { @page { size: A3 landscape; margin: 8mm; } }', tagPriority: 'low' }] })
+
 const monthLabel = (m: string) => `${Number(m.slice(5))}月`
 /** 台数はそのまま、金額・差益は千円 */
 const fmt = (k: number, v: number) => (k === 0 ? v : Math.round(v / 1000)).toLocaleString('ja-JP')
@@ -232,7 +283,6 @@ async function pick(line: Line, i: number) {
   await nextTick()
   detailEl.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
 }
-const officeName = (id: number) => YOSHA_OFFICES.find(o => o.id === id)?.name ?? ''
 
 /** 得意先 × もらった元 × 品名 でまとめる */
 const detailGroups = computed(() => {
@@ -252,9 +302,16 @@ const detailGroups = computed(() => {
 </script>
 
 <template>
-  <div class="min-h-screen bg-gray-100">
+  <div
+    class="yosha-page min-h-screen bg-gray-100"
+    @dragenter="onDragEnter" @dragleave="onDragLeave" @dragover="onDragOver" @drop="onDrop"
+  >
+    <div v-if="dragDepth" class="no-print fixed inset-0 z-50 bg-green-700/80 flex items-center justify-center pointer-events-none">
+      <p class="text-white text-2xl font-bold border-4 border-dashed border-white rounded-xl px-12 py-10">ここに落とすと Excel を取り込みます</p>
+    </div>
     <AppHeader title="傭車 台数・売上" max-width-class="max-w-full" />
     <main class="px-4 py-6 space-y-4">
+      <h1 class="yosha-print-title hidden">{{ printTitle }}</h1>
       <div class="bg-white rounded-lg shadow p-4 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm no-print">
         <label>年度:
           <select v-model="fy" class="border rounded px-2 py-1 ml-1">
@@ -285,8 +342,9 @@ const detailGroups = computed(() => {
         <NuxtLink to="/yosha/rules" class="ml-auto border border-gray-400 rounded px-3 py-1 hover:bg-gray-100">
           売上の条件<span v-if="data?.warnings" class="ml-1 bg-amber-500 text-white rounded-full px-2 text-xs">警告 {{ data.warnings }}</span>
         </NuxtLink>
+        <button class="border border-gray-400 rounded px-3 py-1 hover:bg-gray-100" @click="printTable">🖨️ 印刷 (A3 横)</button>
         <label class="bg-green-700 text-white px-3 py-1 rounded cursor-pointer hover:bg-green-800 focus-within:ring-2 ring-green-400">
-          Excel を取り込む
+          Excel を取り込む (ドラッグでも可)
           <input type="file" accept=".xlsx" class="sr-only" @change="onFile">
         </label>
         <span v-if="excel" class="text-gray-600">
@@ -295,16 +353,16 @@ const detailGroups = computed(() => {
         </span>
       </div>
 
-      <p v-if="excelError" class="bg-red-50 text-red-700 rounded p-3 text-sm">{{ excelError }}</p>
-      <p v-if="excel && !excelYear" class="bg-yellow-50 text-yellow-800 rounded p-3 text-sm">
+      <p v-if="excelError" class="no-print bg-red-50 text-red-700 rounded p-3 text-sm">{{ excelError }}</p>
+      <p v-if="excel && !excelYear" class="no-print bg-yellow-50 text-yellow-800 rounded p-3 text-sm">
         取り込んだ Excel に {{ fy }}年度 の表はありません ({{ excel.years.map(y => `${y.fy}年度`).join('・') }} があります)
       </p>
-      <p v-if="data?.missing.length" class="bg-yellow-50 text-yellow-800 rounded p-3 text-sm">
+      <p v-if="data?.missing.length" class="no-print bg-yellow-50 text-yellow-800 rounded p-3 text-sm">
         {{ data.missing.map(monthLabel).join('・') }} は明細がまだありません。
         <NuxtLink to="/admin/recalc" class="underline">再計算</NuxtLink> すると出ます。
       </p>
 
-      <section v-if="excelYear && worst.length" class="bg-white rounded-lg shadow p-4">
+      <section v-if="excelYear && worst.length" class="no-print bg-white rounded-lg shadow p-4">
         <h2 class="font-semibold mb-1">差異が大きいところ ({{ worst.length }} 件)</h2>
         <p class="text-xs text-gray-500 mb-2">台数は 3 台以上かつ 8% 超、金額は 10 万円超かつ 5% 超。金額は千円。</p>
         <div class="overflow-x-auto">
@@ -333,7 +391,7 @@ const detailGroups = computed(() => {
         </button>
       </section>
 
-      <section v-if="excelYear?.broken.length" class="bg-white rounded-lg shadow p-4 text-sm">
+      <section v-if="excelYear?.broken.length" class="no-print bg-white rounded-lg shadow p-4 text-sm">
         <h2 class="font-semibold mb-1">Excel の計が、担当の合計と合わないところ</h2>
         <ul class="list-disc pl-5">
           <li v-for="b in excelYear.broken" :key="`${b.office}${b.month}${b.item}`">
@@ -350,26 +408,26 @@ const detailGroups = computed(() => {
         <p v-else-if="!shownLines.length" class="p-8 text-center text-gray-500">
           {{ onlyLarge ? '大きくずれている担当はいません' : 'この年度の集計はありません' }}
         </p>
-        <div v-else class="overflow-auto max-h-[80vh]">
-          <table class="text-xs whitespace-nowrap border-separate border-spacing-0">
+        <div v-else class="yosha-scroll overflow-auto max-h-[80vh]">
+          <table class="yosha-table text-sm whitespace-nowrap border-separate border-spacing-0" :style="{ '--row': printRow }">
             <thead>
               <tr>
                 <th rowspan="2" class="sticky left-0 top-0 z-30 bg-gray-100 px-2 py-1 text-left border-b w-24 min-w-24">担当</th>
-                <th rowspan="2" class="sticky left-24 top-0 z-30 bg-gray-100 px-2 py-1 text-left border-b border-r w-12 min-w-12">単位: 千円</th>
-                <th v-for="m in months" :key="m" colspan="2" class="sticky top-0 z-20 h-6 bg-gray-100 px-2 text-center border-l">{{ monthLabel(m) }}</th>
+                <th rowspan="2" class="sticky left-24 top-0 z-30 bg-gray-100 px-2 py-1 text-left border-b border-r w-14 min-w-14">単位: 千円</th>
+                <th v-for="(m, i) in months" :key="m" colspan="2" :class="hideInPrint(i) && 'no-print'" class="sticky top-0 z-20 h-6 bg-gray-100 px-2 text-center border-l">{{ monthLabel(m) }}</th>
                 <th colspan="2" class="sticky top-0 z-20 h-6 bg-gray-200 px-2 text-center border-l">
                   合計<template v-if="view === 'diff'"> (Excel のある月)</template>
                 </th>
               </tr>
               <tr>
-                <template v-for="m in [...months, 'sum']" :key="m">
-                  <th class="sticky top-6 z-20 px-2 font-normal border-b border-l" :class="m === 'sum' ? 'bg-gray-200' : 'bg-gray-100'">傭車</th>
-                  <th class="sticky top-6 z-20 px-2 font-normal border-b text-gray-500" :class="m === 'sum' ? 'bg-gray-200' : 'bg-gray-100'">内営業所間</th>
+                <template v-for="(m, i) in [...months, 'sum']" :key="m">
+                  <th class="sticky top-6 z-20 px-2 font-normal border-b border-l" :class="[m === 'sum' ? 'bg-gray-200' : 'bg-gray-100', hideInPrint(i) && 'no-print']">傭車</th>
+                  <th class="sticky top-6 z-20 px-2 font-normal border-b text-gray-500" :class="[m === 'sum' ? 'bg-gray-200' : 'bg-gray-100', hideInPrint(i) && 'no-print']">内営業所間</th>
                 </template>
               </tr>
             </thead>
-            <tbody>
-              <template v-for="l in shownLines" :key="l.key">
+            <tbody v-for="l in shownLines" :key="l.key">
+              <template v-if="l">
                 <tr
                   v-for="(item, k) in ITEMS"
                   :key="item"
@@ -387,18 +445,18 @@ const detailGroups = computed(() => {
                   <template v-for="(c, i) in [...l.cells, l.sum]" :key="i">
                     <td
                       class="px-2 text-right tabular-nums border-l"
-                      :class="[k === 2 && 'border-b', view !== 'ours' && large(c, k) && 'bg-red-100 text-red-800 font-semibold']"
+                      :class="[k === 2 && 'border-b', hideInPrint(i) && 'no-print', view !== 'ours' && large(c, k) && 'bg-red-100 text-red-800 font-semibold']"
                       :title="title(c, k)"
                     >
                       <button
-                        v-if="k === 0 && i < 12 && (l.kind === 'person' || l.kind === 'out') && c.ours[0]"
+                        v-if="k === 0 && i < 12 && (l.kind === 'person' || l.kind === 'out') && c.ours[0] && (view === 'ours' || c.hasExcel)"
                         class="text-blue-700 hover:underline"
                         :aria-label="`${l.name} ${monthLabel(months[i]!)} の内訳`"
                         @click="pick(l, i)"
                       >{{ text(c, k) || '0' }}</button>
                       <template v-else>{{ text(c, k) }}</template>
                     </td>
-                    <td class="px-2 text-right tabular-nums text-gray-500" :class="k === 2 && 'border-b'" :title="k < 2 ? title(c, k, true) : undefined">
+                    <td class="yosha-inner px-2 text-right tabular-nums text-gray-500" :class="[k === 2 && 'border-b', hideInPrint(i) && 'no-print']" :title="k < 2 ? title(c, k, true) : undefined">
                       {{ k < 2 ? text(c, k, true) : '' }}
                     </td>
                   </template>
@@ -409,7 +467,7 @@ const detailGroups = computed(() => {
         </div>
       </section>
 
-      <section v-if="picked" ref="detailEl" class="bg-white rounded-lg shadow p-4 text-sm">
+      <section v-if="picked" ref="detailEl" class="no-print bg-white rounded-lg shadow p-4 text-sm">
         <div class="flex items-center mb-2">
           <h2 class="font-semibold">
             {{ officeName(picked.line.office) }} {{ picked.line.name }} {{ monthLabel(picked.month) }} の得意先別
@@ -438,7 +496,7 @@ const detailGroups = computed(() => {
         </div>
       </section>
 
-      <p class="text-xs text-gray-500">
+      <p class="no-print text-xs text-gray-500">
         台数を押すと得意先別の内訳が出ます。倉庫料・手数料や二重計上は「売上の条件」で決めたとおりに外し、「外した分」に出しています。
         内営業所間は別の営業所が稼動した分で、同じ売上がもらった側と渡した側の両方に入るため、合計では 2 回数えています。
         取り込んだ Excel はこのブラウザの中だけで使い、サーバーには送りません。
@@ -446,3 +504,38 @@ const detailGroups = computed(() => {
     </main>
   </div>
 </template>
+
+<style>
+@media print {
+  .yosha-page { min-height: 0 !important; }
+  .yosha-page main { padding: 0 !important; }
+  .yosha-page main > * { margin: 0 !important; }
+  .yosha-print-title { display: block !important; font-size: 12pt; font-weight: 700; height: 8mm; }
+  .yosha-page section { box-shadow: none !important; border-radius: 0 !important; }
+  .yosha-scroll { overflow: visible !important; max-height: none !important; }
+  .yosha-table {
+    width: 100%;
+    border-collapse: collapse !important;
+    font-size: min(10.5pt, calc(var(--row) * 0.74));
+    line-height: 1;
+  }
+  .yosha-table thead { display: table-header-group; }
+  .yosha-table tbody { break-inside: avoid; }
+  .yosha-table :is(th, td) {
+    position: static !important;
+    width: auto !important;
+    min-width: 0 !important;
+    height: var(--row) !important;
+    padding: 0 0.8mm !important;
+    vertical-align: middle;
+    border-color: #999 !important;
+  }
+  .yosha-table thead tr:first-child th:first-child { width: 17mm !important; }
+  .yosha-table thead tr:first-child th:nth-child(2) { width: 11mm !important; font-size: 0.72em; }
+  .yosha-table thead tr:nth-child(2) th { font-size: 0.72em; padding: 0 0.5mm !important; }
+  .yosha-table .yosha-inner { font-size: 0.88em; color: #444; }
+  .yosha-table thead .no-print, .yosha-table tbody .no-print { display: none !important; }
+  .yosha-table tbody tr:last-child td { border-bottom: 0.3mm solid #666 !important; }
+  .yosha-table :is(a, button) { color: inherit !important; text-decoration: none !important; }
+}
+</style>
