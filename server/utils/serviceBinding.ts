@@ -60,13 +60,13 @@ export async function ichibanWorkerFetch(event: H3Event, path: string) {
 }
 
 /**
- * 売上 Worker (Service Binding URIAGE) を叩く。query は素通し。
+ * 売上 Worker (Service Binding URIAGE) を叩く。query は素通し (`query` を渡したらそちらだけを使う)。
  * `write: true` のときだけ Secrets Store `URIAGE_WRITE_TOKEN` を `X-Uriage-Write-Token` に付ける。
  */
 export async function uriageWorker(
   event: H3Event,
   path: string,
-  opts?: { method?: 'GET' | 'POST'; write?: boolean },
+  opts?: { method?: 'GET' | 'POST'; write?: boolean; query?: Record<string, string> },
 ) {
   const headers: Record<string, string> = {}
   if (opts?.write) {
@@ -75,7 +75,8 @@ export async function uriageWorker(
     if (!token) throw createError({ statusCode: 503, statusMessage: 'URIAGE_WRITE_TOKEN is not configured' })
     headers['X-Uriage-Write-Token'] = token
   }
-  return serviceBindingFetch(event, 'URIAGE', 'ichibanboshi-uriage', withQuery(event, path), {
+  const url = opts?.query ? `${path}?${new URLSearchParams(opts.query)}` : withQuery(event, path)
+  return serviceBindingFetch(event, 'URIAGE', 'ichibanboshi-uriage', url, {
     method: opts?.method ?? 'GET',
     headers,
   })
