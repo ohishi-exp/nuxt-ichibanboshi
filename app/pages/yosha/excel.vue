@@ -7,6 +7,7 @@ import type { JishaChange, JishaDays, JishaPlan } from '#shared/utils/jishaExcel
 import type { DayChange, DayPlan, DayRow } from '#shared/utils/yoshaDayExcel'
 
 const { fy } = useYoshaFy()
+const { canInstall, install } = usePwaInstall('/pwa/excel.webmanifest', '#15803d')
 const today = jstDate(new Date())
 const months = monthsBack(today.slice(0, 7), 24)
 const month = ref(today.slice(0, 7))
@@ -260,6 +261,7 @@ const yen = (n: number) => n.toLocaleString('ja-JP')
       <div class="bg-white rounded-lg shadow p-4 flex flex-wrap items-center gap-3">
         <NuxtLink :to="{ path: '/yosha', query: { fy } }" class="border rounded px-3 py-1 hover:bg-gray-100">← 傭車の表に戻る</NuxtLink>
         <NuxtLink :to="{ path: '/yosha/sections', query: { fy } }" class="border rounded px-3 py-1 hover:bg-gray-100">車の運行課</NuxtLink>
+        <button v-if="canInstall" class="ml-auto bg-green-700 text-white rounded px-3 py-1 hover:bg-green-800" @click="install">アプリとして入れる</button>
       </div>
       <p v-if="!supported" class="bg-amber-50 border border-amber-400 text-amber-900 rounded p-3">このブラウザでは共有フォルダのファイルに書き込めません。パソコンの Chrome か Edge で開いてください。</p>
 
