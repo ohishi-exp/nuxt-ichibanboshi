@@ -7,6 +7,7 @@
  *
  * Excel のファイルは zip なので、中の XML を文字のまま直す (ライブラリで作り直すと図や書式が落ちるため)。
  */
+import type { JishaChange } from './jishaExcel'
 import { YOSHA_OFFICES } from './yosha'
 
 export interface DayRow { office: number, person: string, day: number, /** [台数 自社, 台数 傭車, 売上, 傭車費 自社, 傭車費 計] */ v: DayValues }
@@ -67,7 +68,7 @@ function readRow(xml: string, row: number, strings: string[]): Map<number, Cell>
 /** 1 担当の列 */
 export interface DayColumn { sheet: string, path: string, office: number, header: string, person: string, col: number, /** 日 → 行 */ rowOf: Map<number, number>, /** 日 → 今の数字 */ days: Map<number, DayValues>, /** 式が入っていて書けない「列の位置|日」 */ locked: Set<string> }
 
-const squashText = (v: unknown) => (typeof v === 'string' ? v.replace(/[\s\u3000]/g, '') : '')
+export const squashText = (v: unknown) => (typeof v === 'string' ? v.replace(/[\s\u3000]/g, '') : '')
 
 /** シートの名前と中身の場所 */
 function sheetsOf(files: ZipFiles): { sheet: string, path: string }[] {
@@ -86,26 +87,39 @@ export function readBookMonth(files: ZipFiles): string | null {
   return typeof v === 'number' && v > 40000 && v < 80000 ? new Date(Date.UTC(1899, 11, 30) + Math.floor(v) * 86_400_000).toISOString().slice(0, 7) : null
 }
 
-/** ブックから、日ごとの傭車の表を全部読む */
-export function readDayBook(files: ZipFiles): DayColumn[] {
+/** A 列の「日付」の見出しの下に 1〜31 日が並ぶ表 */
+interface DayTable { sheet: string, path: string, /** 「日付」の行 */ top: number, rows: Map<number, Map<number, Cell>>, /** 日 → 行 */ rowOf: Map<number, number> }
+
+/** 名前の合うシートから、日ごとの表を読む */
+export function bookTables(files: ZipFiles, wanted: (sheet: string) => boolean): DayTable[] {
   const strings = [...dec(files['xl/sharedStrings.xml']).matchAll(/<si>([\s\S]*?)<\/si>/g)]
     .map(m => unescape([...m[1]!.replace(/<rPh[\s\S]*?<\/rPh>/g, '').matchAll(/<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/g)].map(t => t[1]).join('')))
-  const out: DayColumn[] = []
+  const out: DayTable[] = []
   for (const { sheet, path } of sheetsOf(files)) {
-    const office = SHEETS.find(([re]) => re.test(sheet))?.[1]
-    if (!office) continue
+    if (!wanted(sheet)) continue
     const xml = dec(files[path])
     const numbers = [...xml.matchAll(/<row(?=\s)[^>]*\sr="(\d+)"/g)].map(m => Number(m[1])).filter(n => n <= 80)
     const rows = new Map(numbers.map(n => [n, readRow(xml, n, strings)]))
     const top = numbers.find(n => squashText(rows.get(n)!.get(1)?.value) === '日付')
     if (!top) continue
-    const heads = rows.get(top - 1) ?? new Map<number, Cell>()
-    const units = rows.get(top + 1) ?? new Map<number, Cell>()
     const rowOf = new Map<number, number>()
     for (const n of numbers) {
       const d = rows.get(n)!.get(1)?.value
       if (n > top && typeof d === 'number' && d === rowOf.size + 1 && d <= 31) rowOf.set(d, n)
     }
+    out.push({ sheet, path, top, rows, rowOf })
+  }
+  return out
+}
+
+/** ブックから、日ごとの傭車の表を全部読む */
+export function readDayBook(files: ZipFiles): DayColumn[] {
+  const officeOf = (sheet: string) => SHEETS.find(([re]) => re.test(sheet))?.[1]
+  const out: DayColumn[] = []
+  for (const { sheet, path, top, rows, rowOf } of bookTables(files, s => !!officeOf(s))) {
+    const office = officeOf(sheet)!
+    const heads = rows.get(top - 1) ?? new Map<number, Cell>()
+    const units = rows.get(top + 1) ?? new Map<number, Cell>()
     const own = office === OBIHIRO.office ? OBIHIRO.unit : '自社'
     const people = office === OBIHIRO.office ? [{ col: OBIHIRO.col, value: OBIHIRO.person }] : [...heads.values()]
     for (const h of people) {
@@ -226,15 +240,20 @@ export function setNumbers(xml: string, values: ReadonlyMap<string, number>): st
 }
 
 /** 変更を書き込んだ新しい中身。合計や累計は、Excel が次に開いたときに計算し直す */
-export function applyDays(files: ZipFiles, changes: readonly DayChange[]): ZipFiles {
-  const out = { ...files }
-  const enc = (s: string) => new TextEncoder().encode(s)
+export function applyDays(files: ZipFiles, changes: readonly DayChange[], own: readonly JishaChange[] = []): ZipFiles {
   const bySheet = new Map<string, Map<string, number>>()
   for (const { column, day, before, after } of changes) {
     const cells = bySheet.get(column.path) ?? new Map<string, number>()
     after.forEach((v, k) => { if (v !== before[k]) cells.set(`${colName(column.col + OFFSETS[k]!)}${column.rowOf.get(day)!}`, v) })
     bySheet.set(column.path, cells)
   }
+  for (const c of own) {
+    const cells = bySheet.get(c.path) ?? new Map<string, number>()
+    for (const i of c.items) if (i.after !== i.before) cells.set(i.ref, i.after)
+    bySheet.set(c.path, cells)
+  }
+  const out = { ...files }
+  const enc = (s: string) => new TextEncoder().encode(s)
   for (const [path, cells] of bySheet) out[path] = enc(setNumbers(dec(files[path]), cells))
   const book = dec(files['xl/workbook.xml'])
   const tag = /<calcPr[^>]*>/.exec(book)?.[0]

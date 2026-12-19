@@ -1,6 +1,9 @@
 <script setup lang="ts">
 /** 共有フォルダの「売上日計表」(月ごとの Excel) の、日ごとの傭車の表に集計を書き込む。ファイルはこのパソコンの中だけで読み書きする */
 import holidayJp from '@holiday-jp/holiday_jp'
+import type { CarSectionsRes } from '#shared/utils/carSections'
+import type { JishaSum } from '#shared/utils/jisha'
+import type { JishaChange, JishaDays, JishaPlan } from '#shared/utils/jishaExcel'
 import type { DayChange, DayPlan, DayRow } from '#shared/utils/yoshaDayExcel'
 
 const { fy } = useYoshaFy()
@@ -12,6 +15,11 @@ const monthText = (m: string) => `${m.slice(0, 4)}年${Number(m.slice(5))}月`
 const supported = ref(true)
 const handle = shallowRef<FileHandle | null>(null)
 const plan = shallowRef<DayPlan | null>(null)
+/** 自社の車の売上 (営業所のシート) も比べて書く */
+const own = ref(false)
+const ownPlan = shallowRef<JishaPlan | null>(null)
+/** 運行課の記録を始めた日と、どの課にも入っていない車 */
+const ownInfo = shallowRef<{ since: string | null, unlisted: JishaDays['unlisted'] } | null>(null)
 /** 今の Excel と集計の、月の合計の差 */
 const gap = shallowRef<ReturnType<typeof diffMonth> | null>(null)
 /** 書き込む前の差。書いた後に、どれだけ縮まったかを出す */
@@ -42,12 +50,13 @@ let opened: { bytes: Uint8Array<ArrayBuffer>, modified: number } | null = null
 const bookMonth = ref<string | null>(null)
 const wrongMonth = computed(() => !!plan.value && !!bookMonth.value && bookMonth.value !== month.value)
 
-function reset() { plan.value = null; gap.value = null; gapBefore.value = null; opened = null; bookMonth.value = null }
+function reset() { plan.value = null; ownPlan.value = null; ownInfo.value = null; gap.value = null; gapBefore.value = null; opened = null; bookMonth.value = null }
 /** 使うファイルは 1 つだけ覚える (月ごとにファイル名が決まっているわけではないため) */
 onMounted(async () => {
   supported.value = canPickFile()
   handle.value = await loadHandle('nikkei') ?? null
 })
+watch(own, () => { if (!busy.value) { reset(); done.value = '' } })
 watch(month, () => { reset(); dates.value = firstDates(); error.value = ''; done.value = '' })
 
 async function choose() {
@@ -73,17 +82,34 @@ async function compare(refresh = true) {
     if (!await allowFile(h, 'read')) throw new Error('ファイルを読むことが許可されませんでした')
     if (refresh) {
       busy.value = '一番星から最新を読んでいます (30 秒ほど)...'
-      const { failed } = await $fetch<{ failed: string[] }>(`/api/yosha/history?month=${want}`, { method: 'POST' })
+      const [{ failed }] = await Promise.all([
+        $fetch<{ failed: string[] }>(`/api/yosha/history?month=${want}`, { method: 'POST' }),
+        own.value && $fetch(`/api/jisha?month=${want}`, { method: 'POST' }),
+        // 一覧が読めないときは、前に見た一覧のまま進む (毎朝 7 時にも見ている)
+        own.value && $fetch('/api/jisha/sections/sync', { method: 'POST' }).catch(() => null),
+      ])
       if (failed.length) throw new Error('一番星から読み直せない営業所があります。時間をおいてもう一度押してください')
       busy.value = 'Excel を読んでいます...'
     }
-    const [file, res, zip] = await Promise.all([h.getFile(), $fetch<{ ready: boolean, rows: DayRow[] }>(`/api/yosha/daily?month=${want}`), import('fflate')])
+    const [file, res, zip, cars, sections] = await Promise.all([
+      h.getFile(),
+      $fetch<{ ready: boolean, rows: DayRow[] }>(`/api/yosha/daily?month=${want}`),
+      import('fflate'),
+      own.value ? $fetch<{ ready: boolean, rows: JishaSum[] }>(`/api/jisha?month=${want}`) : null,
+      own.value ? $fetch<CarSectionsRes>('/api/jisha/sections') : null,
+    ])
     if (!res.ready) throw new Error(`${monthText(want)} の集計がまだありません`)
     const bytes = new Uint8Array(await file.arrayBuffer())
     const files = zip.unzipSync(bytes)
     const columns = readDayBook(files)
     if (!columns.length) throw new Error('「本社傭車」などの日ごとの表が見つかりません')
+    if (cars && (!cars.ready || !sections?.rows.length)) throw new Error(`${monthText(want)} の自社の売上か、車の運行課の記録がまだありません`)
     if (month.value !== want) return
+    if (cars && sections) {
+      const { days, unlisted } = jishaDays(want, cars.rows, sections.rows)
+      ownPlan.value = planJisha(files, days, lastDay.value)
+      ownInfo.value = { since: sections.since, unlisted }
+    }
     bookMonth.value = readBookMonth(files)
     opened = { bytes, modified: file.lastModified }
     plan.value = planDays(columns, res.rows, lastDay.value)
@@ -99,7 +125,7 @@ async function compare(refresh = true) {
 const dayText = computed(() => [...dates.value].sort((a, b) => a - b).map(d => `${Number(month.value.slice(5))}/${d}`).join('・'))
 const yesterday = jstDate(new Date(Date.now() - 24 * 3600_000))
 const byDay = computed(() => Array.from({ length: lastDay.value }, (_, i) => {
-  const list = plan.value?.changes.filter(c => c.day === i + 1) ?? []
+  const list = [...plan.value?.changes ?? [], ...ownPlan.value?.changes ?? []].filter(c => c.day === i + 1)
   const date = dateOf(i + 1)
   const holiday = holidayName(date)
   return { day: i + 1, dow: date.getDay(), holiday, red: date.getDay() === 0 || !!holiday, fresh: list.filter(c => !c.overwrite).length, over: list.filter(c => c.overwrite).length }
@@ -118,16 +144,25 @@ function toggleWeek(week: number[]) {
   dates.value = days.every(d => dates.value.includes(d)) ? dates.value.filter(d => !days.includes(d)) : [...new Set([...dates.value, ...days])]
 }
 const selected = computed<DayChange[]>(() => plan.value?.changes.filter(c => dates.value.includes(c.day)) ?? [])
-const overwrites = computed(() => selected.value.filter(c => c.overwrite))
+const ownSelected = computed<JishaChange[]>(() => ownPlan.value?.changes.filter(c => dates.value.includes(c.day)) ?? [])
+const count = computed(() => selected.value.length + ownSelected.value.length)
+const overwriteCount = computed(() => [...selected.value, ...ownSelected.value].filter(c => c.overwrite).length)
 /** 集計に無いのに Excel に数字があるところ (書くと 0 になる) */
-const erased = computed(() => overwrites.value.filter(c => !c.after.some(Boolean)))
+const erasedCount = computed(() => selected.value.filter(c => c.overwrite && !c.after.some(Boolean)).length + ownSelected.value.filter(c => c.overwrite && !c.items.some(i => i.after)).length)
+/** 運行課の記録を始める前の日。今の一覧で数えるので、その後に移った車は違う課に入る */
+const beforeRecord = computed(() => {
+  const since = ownInfo.value?.since
+  return since ? [...dates.value].sort((a, b) => a - b).filter(d => `${month.value}-${String(d).padStart(2, '0')}` < since) : []
+})
+const beforeText = computed(() => `${beforeRecord.value.join('・')}日は、車の運行課の記録を始める前 (${ownInfo.value?.since?.replace(/-/g, '/')} より前) です。今の一覧で課に分けているので、その後に課を移った車や新しい車があると、違う数字になります。`)
+const unlisted = computed(() => ownInfo.value?.unlisted.filter(u => dates.value.includes(u.day)) ?? [])
 const selectFresh = () => { dates.value = byDay.value.filter(d => d.fresh && !d.over).map(d => d.day) }
 const selectAll = () => { dates.value = untilToday(byDay.value.filter(d => d.fresh || d.over).map(d => d.day)) }
 
 async function write() {
   const h = handle.value
   const base = opened
-  if (!h || !base || !selected.value.length || busy.value) return
+  if (!h || !base || !count.value || busy.value) return
   error.value = ''
   done.value = ''
   // 書く許可は、押した直後 (下の確認より前) に求める
@@ -136,10 +171,12 @@ async function write() {
     return
   }
   const list = selected.value
-  const days = [...new Set(list.map(c => c.day))].sort((a, b) => a - b).join('・')
-  const warn = overwrites.value.length ? `\n\n【注意】すでに数字が入っている ${overwrites.value.length} か所を上書きします。${erased.value.length ? `そのうち ${erased.value.length} か所は、集計に無いので 0 になります。` : ''}` : ''
+  const ownList = ownSelected.value
+  const total = count.value
+  const days = [...new Set([...list, ...ownList].map(c => c.day))].sort((a, b) => a - b).join('・')
+  const warn = overwriteCount.value ? `\n\n【注意】すでに数字が入っている ${overwriteCount.value} か所を上書きします。${erasedCount.value ? `そのうち ${erasedCount.value} か所は、集計に無いので 0 になります。` : ''}` : ''
   const other = wrongMonth.value ? `【月が違います】この Excel の中の日付は ${monthText(bookMonth.value!)} です。${monthText(month.value)} の数字を書き込もうとしています。\n\n` : ''
-  if (!window.confirm(`${other}${h.name}\n${monthText(month.value)} ${days}日の ${list.length} か所に書き込みます。${warn}\n\n書く前のファイルは、控えとしてダウンロードに残します。よろしいですか?`)) return
+  if (!window.confirm(`${other}${h.name}\n${monthText(month.value)} ${days}日の ${total} か所に書き込みます。${warn}${ownList.length && beforeRecord.value.length ? `\n\n【注意】${beforeText.value}` : ''}\n\n書く前のファイルは、控えとしてダウンロードに残します。よろしいですか?`)) return
   busy.value = '書き込んでいます...'
   try {
     const now = await h.getFile()
@@ -148,7 +185,7 @@ async function write() {
       throw new Error('読んだ後に、ほかの人がファイルを変えています。もう一度「Excel と比べる」を押してください')
     }
     const zip = await import('fflate')
-    const next = zip.zipSync(applyDays(zip.unzipSync(base.bytes), list))
+    const next = zip.zipSync(applyDays(zip.unzipSync(base.bytes), list, ownList))
     const at = new Date().toLocaleString('sv-SE').replace(/\D/g, '').slice(0, 14)
     download(base.bytes, h.name.replace(/\.xlsx$/i, ` (控え ${at}).xlsx`))
     const w = await h.createWritable()
@@ -162,7 +199,7 @@ async function write() {
     // 書いたものを読み直して、同じであることを確かめる
     const after = new Uint8Array(await (await h.getFile()).arrayBuffer())
     if (after.length !== next.length || after.some((b, i) => b !== next[i])) throw new Error('書き込んだ後のファイルが違っています。控えから戻してください')
-    done.value = `${days}日の ${list.length} か所を書き込みました。Excel で開くと合計が計算し直されるので、一度開いて保存してください。`
+    done.value = `${days}日の ${total} か所を書き込みました。Excel で開くと合計が計算し直されるので、一度開いて保存してください。`
     busy.value = ''
     const was = gap.value
     await compare(false)
@@ -176,6 +213,7 @@ async function write() {
     busy.value = ''
   }
 }
+const skipped = computed(() => [...plan.value?.skipped ?? [], ...ownPlan.value?.skipped ?? []])
 const officeName = (id: number) => YOSHA_OFFICES.find(o => o.id === id)?.name ?? ''
 const signed = (n: number) => `${n > 0 ? '+' : ''}${n.toLocaleString('ja-JP')}`
 /** 違う日をカレンダーで選ぶ */
@@ -239,26 +277,50 @@ const yen = (n: number) => n.toLocaleString('ja-JP')
           <button v-if="handle" class="bg-blue-600 text-white rounded px-3 py-1 disabled:opacity-40" :disabled="!!busy || !dates.length" @click="compare()">{{ dates.length ? `3. 選んだ ${dates.length} 日分を Excel と比べる` : '先に日を選んでください' }}</button>
           <span v-if="busy" class="text-gray-500">{{ busy }}</span>
         </div>
+        <label class="mt-3 block"><input v-model="own" type="checkbox" :disabled="!!busy"> 自社の車の売上も比べて書く <span class="text-gray-500">(「本社」「佐賀」などのシートの、売上・日計・営業所間・バルク車・家畜車。金額は売上表の合計と同じ 運賃＋実費)</span></label>
         <p class="mt-2 text-gray-500">比べるだけでは書き込みません。ファイルの場所は、このパソコンのブラウザが覚えます。ファイルはサーバーに送りません。</p>
       </section>
       <p v-if="error" class="bg-red-50 text-red-700 rounded p-3">{{ error }}</p>
       <p v-if="done" class="bg-green-50 text-green-800 rounded p-3">{{ done }}</p>
 
       <template v-if="plan">
-        <details v-if="plan.skipped.length" open class="bg-amber-50 rounded p-3 text-amber-900">
-          <summary class="cursor-pointer">この月で書けないもの {{ plan.skipped.length }} 件</summary>
-          <ul class="list-disc pl-5"><li v-for="s in plan.skipped" :key="s">{{ s }}</li></ul>
+        <details v-if="skipped.length" open class="bg-amber-50 rounded p-3 text-amber-900">
+          <summary class="cursor-pointer">この月で書けないもの {{ skipped.length }} 件</summary>
+          <ul class="list-disc pl-5"><li v-for="s in skipped" :key="s">{{ s }}</li></ul>
         </details>
-        <p v-if="!selected.length && !done" class="bg-white rounded-lg shadow p-4 text-gray-600">{{ dates.length ? `${dayText} は、Excel と集計が同じです。` : '日を選んでください。' }}</p>
-        <section v-if="selected.length" class="bg-white rounded-lg shadow p-4">
+        <div v-if="ownPlan && beforeRecord.length" class="bg-amber-50 border border-amber-400 text-amber-900 rounded p-3">
+          <strong>自社の売上の注意: </strong>{{ beforeText }}
+          <NuxtLink :to="{ path: '/yosha/sections', query: { fy } }" class="underline">車の運行課を確かめる・直す</NuxtLink>
+        </div>
+        <div v-if="unlisted.length" class="bg-amber-50 border border-amber-400 text-amber-900 rounded p-3">
+          <strong>どの課にも入っていない車に、売上があります。</strong>この分は Excel に入りません。社内の売上表の一覧か、<NuxtLink :to="{ path: '/yosha/sections', query: { fy } }" class="underline">車の運行課</NuxtLink>に足してください。
+          <ul class="list-disc pl-5"><li v-for="u in unlisted" :key="`${u.car}${u.day}`">{{ u.day }}日 {{ u.car === '000000' ? '車番なし' : carNo(u.car) }}: {{ yen(u.amount) }}円</li></ul>
+        </div>
+        <p v-if="!count && !done" class="bg-white rounded-lg shadow p-4 text-gray-600">{{ dates.length ? `${dayText} は、Excel と集計が同じです。` : '日を選んでください。' }}</p>
+        <section v-if="count" class="bg-white rounded-lg shadow p-4">
           <h2 class="font-semibold mb-3">4. {{ dayText }} を書き込む</h2>
           <p v-if="wrongMonth" class="bg-red-600 text-white rounded p-3 mb-3 font-semibold">月が違います: この Excel の中の日付は {{ monthText(bookMonth!) }} です。{{ monthText(month) }} のファイルか確かめてください。</p>
-          <p v-if="overwrites.length" class="bg-red-50 border border-red-300 text-red-800 rounded p-3 mb-3">
-            <strong>すでに数字が入っている {{ overwrites.length }} か所を上書きします。</strong>赤い行を確かめてください。
-            <template v-if="erased.length">そのうち {{ erased.length }} か所は、集計に無いので 0 になります。</template>
+          <p v-if="overwriteCount" class="bg-red-50 border border-red-300 text-red-800 rounded p-3 mb-3">
+            <strong>すでに数字が入っている {{ overwriteCount }} か所を上書きします。</strong>赤い行を確かめてください。
+            <template v-if="erasedCount">そのうち {{ erasedCount }} か所は、集計に無いので 0 になります。</template>
           </p>
-          <button class="bg-blue-600 text-white rounded px-4 py-2 mb-3 disabled:opacity-40" :disabled="!!busy" @click="write">この {{ selected.length }} か所を Excel に書き込む</button>
-          <div class="overflow-x-auto">
+          <button class="bg-blue-600 text-white rounded px-4 py-2 mb-3 disabled:opacity-40" :disabled="!!busy" @click="write">この {{ count }} か所を Excel に書き込む</button>
+          <div v-if="ownSelected.length" class="overflow-x-auto mb-4">
+            <h3 class="font-semibold mb-1">自社の車の売上</h3>
+            <table class="w-full">
+              <thead class="bg-gray-100 text-left"><tr><th class="px-2 py-1">日</th><th class="px-2 py-1">シート</th><th class="px-2 py-1">課・営業所</th><th class="px-2 py-1">書く数字</th></tr></thead>
+              <tbody>
+                <tr v-for="c in ownSelected" :key="`${c.name}${c.day}`" class="border-t" :class="c.overwrite && 'bg-red-50'">
+                  <td class="px-2 py-1">{{ c.day }}</td><td class="px-2 py-1">{{ c.sheet }}</td><td class="px-2 py-1">{{ c.name }}</td>
+                  <td class="px-2 py-1 tabular-nums">
+                    <span v-for="i in c.items.filter(x => x.after !== x.before)" :key="i.ref" class="inline-block mr-5 whitespace-nowrap">{{ i.name }} <span v-if="c.overwrite" class="text-gray-500">{{ yen(i.before) }} → </span><strong>{{ yen(i.after) }}</strong></span>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div v-if="selected.length" class="overflow-x-auto">
+            <h3 v-if="ownSelected.length" class="font-semibold mb-1">傭車</h3>
             <table class="w-full">
               <thead class="bg-gray-100 text-left"><tr><th class="px-2 py-1">日</th><th class="px-2 py-1">シート</th><th class="px-2 py-1">担当</th><th v-for="i in DAY_ITEMS" :key="i" class="px-2 py-1 text-right">{{ i }}</th></tr></thead>
               <tbody>
@@ -274,8 +336,23 @@ const yen = (n: number) => n.toLocaleString('ja-JP')
           </div>
         </section>
 
+        <section v-if="ownPlan" class="bg-white rounded-lg shadow p-4">
+          <h2 class="font-semibold mb-1">自社の売上の、今の Excel と集計の差 ({{ monthText(month) }}の合計)</h2>
+          <p class="text-gray-500 mb-3">Excel は入力したときの売上表の合計なので、後から一番星に入った分や直した分だけ違います。</p>
+          <div class="overflow-x-auto">
+            <table class="w-full max-w-2xl">
+              <thead class="bg-gray-100 text-left"><tr><th class="px-2 py-1">課・営業所</th><th class="px-2 py-1 text-right">Excel</th><th class="px-2 py-1 text-right">集計</th><th class="px-2 py-1 text-right">差</th></tr></thead>
+              <tbody>
+                <tr v-for="t in ownPlan.totals" :key="t.name" class="border-t tabular-nums">
+                  <td class="px-2 py-1">{{ t.name }}</td><td class="px-2 py-1 text-right">{{ yen(t.excel) }}</td><td class="px-2 py-1 text-right">{{ yen(t.ours) }}</td>
+                  <td class="px-2 py-1 text-right font-semibold" :class="t.excel !== t.ours && 'text-red-700'">{{ signed(t.excel - t.ours) }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
         <section v-if="gap" class="bg-white rounded-lg shadow p-4">
-          <h2 class="font-semibold mb-1">今の Excel と集計の差 ({{ monthText(month) }}の合計)</h2>
+          <h2 class="font-semibold mb-1">{{ ownPlan ? '傭車の、' : '' }}今の Excel と集計の差 ({{ monthText(month) }}の合計)</h2>
           <p class="text-gray-600 mb-3">
             売上の合計: Excel {{ yen(gap.excel[1]) }}円 / 集計 {{ yen(gap.ours[1]) }}円 / 差 <strong :class="gap.excel[1] !== gap.ours[1] && 'text-red-700'">{{ signed(gap.excel[1] - gap.ours[1]) }}円</strong>
             <span v-if="gapBefore" class="ml-2 text-green-800">(書き込む前の差は {{ signed(gapBefore.excel[1] - gapBefore.ours[1]) }}円)</span>
