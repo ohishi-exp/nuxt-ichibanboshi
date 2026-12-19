@@ -39,11 +39,11 @@ async function loadRows(bucket: R2, month: string, office: number): Promise<Yosh
 
 export interface YoshaBlock { month: string, office: number, rows: YoshaRow[] }
 
-/** 年度 (まだ来ていない月は除く) の明細を全営業所ぶん読む。`missing` は明細がまだ無い月 */
-export async function loadYoshaYear(event: H3Event, fy: number): Promise<{ months: string[], missing: string[], blocks: YoshaBlock[] }> {
+/** 年度 (まだ来ていない月は除く) の明細を全営業所ぶん読む。`missing` は明細がまだ無い月。`only` を渡すとその月だけ */
+export async function loadYoshaYear(event: H3Event, fy: number, only?: string): Promise<{ months: string[], missing: string[], blocks: YoshaBlock[] }> {
   const bucket = bucketOf(event)
   const now = new Date(Date.now() + 9 * 3600_000).toISOString().slice(0, 7)
-  const months = fiscalMonths(fy).filter(m => m <= now)
+  const months = fiscalMonths(fy).filter(m => m <= now && (!only || m === only))
   const jobs = months.flatMap(month => YOSHA_OFFICES.map(o => ({ month, office: o.id as number })))
   const loaded = await Promise.all(jobs.map(async j => ({ ...j, rows: await loadRows(bucket, j.month, j.office) })))
   return {

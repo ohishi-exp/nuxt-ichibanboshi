@@ -5,9 +5,9 @@ export default defineEventHandler(async (event) => {
   const month = String(q.month ?? '')
   const office = Number(q.office)
   const person = String(q.person ?? '')
-  const [{ rules }, year] = await Promise.all([loadYoshaRules(event), loadYoshaYear(event, fy)])
+  const [{ rules }, year] = await Promise.all([loadYoshaRules(event), loadYoshaYear(event, fy, month || 'none')])
   const people = peopleOf(year.blocks)
-  const rows = year.blocks.filter(b => b.month === month).flatMap((b) => {
+  const rows = year.blocks.flatMap((b) => {
     const daily = dailySums(b.rows)
     return b.rows.flatMap(r => placeRow(rules, daily, b.office, r))
   })
