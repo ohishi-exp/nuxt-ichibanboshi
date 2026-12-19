@@ -12,6 +12,10 @@ const monthText = (m: string) => `${m.slice(0, 4)}年${Number(m.slice(5))}月`
 const supported = ref(true)
 const handle = shallowRef<FileHandle | null>(null)
 const plan = shallowRef<DayPlan | null>(null)
+/** 今の Excel と集計の、月の合計の差 */
+const gap = shallowRef<ReturnType<typeof diffMonth> | null>(null)
+/** 書き込む前の差。書いた後に、どれだけ縮まったかを出す */
+const gapBefore = shallowRef<ReturnType<typeof diffMonth> | null>(null)
 /** 土日か祝日 */
 const holidayName = (date: Date) => holidayJp.between(date, date)[0]?.name ?? ''
 const isOff = (date: Date) => date.getDay() === 0 || date.getDay() === 6 || !!holidayName(date)
@@ -36,7 +40,7 @@ let opened: { bytes: Uint8Array<ArrayBuffer>, modified: number } | null = null
 const bookMonth = ref<string | null>(null)
 const wrongMonth = computed(() => !!plan.value && !!bookMonth.value && bookMonth.value !== month.value)
 
-function reset() { plan.value = null; opened = null; bookMonth.value = null }
+function reset() { plan.value = null; gap.value = null; gapBefore.value = null; opened = null; bookMonth.value = null }
 /** 使うファイルは 1 つだけ覚える (月ごとにファイル名が決まっているわけではないため) */
 onMounted(async () => {
   supported.value = canPickFile()
@@ -81,6 +85,7 @@ async function compare(refresh = true) {
     bookMonth.value = readBookMonth(files)
     opened = { bytes, modified: file.lastModified }
     plan.value = planDays(columns, res.rows, lastDay.value)
+    gap.value = diffMonth(columns, res.rows)
   } catch (e) {
     error.value = (e as Error).name === 'NotFoundError' ? 'ファイルが見つかりません。もう一度選んでください' : `読み込めませんでした: ${(e as Error).message}`
   } finally {
@@ -156,7 +161,9 @@ async function write() {
     if (after.length !== next.length || after.some((b, i) => b !== next[i])) throw new Error('書き込んだ後のファイルが違っています。控えから戻してください')
     done.value = `${days}日の ${list.length} か所を書き込みました。Excel で開くと合計が計算し直されるので、一度開いて保存してください。`
     busy.value = ''
+    const was = gap.value
     await compare(false)
+    gapBefore.value = was
   } catch (e) {
     const { name, message } = e as Error
     error.value = ['NoModificationAllowedError', 'InvalidStateError', 'NotReadableError'].includes(name)
@@ -166,6 +173,11 @@ async function write() {
     busy.value = ''
   }
 }
+const officeName = (id: number) => YOSHA_OFFICES.find(o => o.id === id)?.name ?? ''
+const signed = (n: number) => `${n > 0 ? '+' : ''}${n.toLocaleString('ja-JP')}`
+/** 違う日をカレンダーで選ぶ */
+const pickDays = (days: number[]) => { dates.value = [...days]; calendarEl.value?.scrollIntoView({ behavior: 'smooth', block: 'start' }) }
+const calendarEl = ref<HTMLElement | null>(null)
 const yen = (n: number) => n.toLocaleString('ja-JP')
 </script>
 
@@ -180,7 +192,7 @@ const yen = (n: number) => n.toLocaleString('ja-JP')
 
       <YoshaExcelGuide />
 
-      <section class="bg-white rounded-lg shadow p-4">
+      <section ref="calendarEl" class="bg-white rounded-lg shadow p-4">
         <div class="flex flex-wrap items-center gap-3 mb-3">
           <h2 class="font-semibold">1. 取り込む日を選ぶ <span class="font-normal text-gray-500">(いくつでも)</span></h2>
           <select v-model="month" :disabled="!!busy" aria-label="月" class="border rounded px-2 py-1">
@@ -252,6 +264,31 @@ const yen = (n: number) => n.toLocaleString('ja-JP')
                     <template v-if="v !== c.before[k]"><span v-if="c.overwrite" class="text-gray-500">{{ yen(c.before[k]!) }} → </span><strong>{{ yen(v) }}</strong></template>
                     <span v-else class="text-gray-400">{{ yen(v) }}</span>
                   </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section v-if="gap" class="bg-white rounded-lg shadow p-4">
+          <h2 class="font-semibold mb-1">今の Excel と集計の差 ({{ monthText(month) }}の合計)</h2>
+          <p class="text-gray-600 mb-3">
+            売上の合計: Excel {{ yen(gap.excel[1]) }}円 / 集計 {{ yen(gap.ours[1]) }}円 / 差 <strong :class="gap.excel[1] !== gap.ours[1] && 'text-red-700'">{{ signed(gap.excel[1] - gap.ours[1]) }}円</strong>
+            <span v-if="gapBefore" class="ml-2 text-green-800">(書き込む前の差は {{ signed(gapBefore.excel[1] - gapBefore.ours[1]) }}円)</span>
+          </p>
+          <p v-if="!gap.people.length" class="text-green-800">全部の日が、集計と同じです。</p>
+          <div v-else class="overflow-x-auto">
+            <table class="w-full">
+              <thead class="bg-gray-100 text-left whitespace-nowrap"><tr><th class="px-2 py-1">担当</th><th class="px-2 py-1 text-right">台数 Excel / 集計</th><th class="px-2 py-1 text-right">売上 Excel</th><th class="px-2 py-1 text-right">売上 集計</th><th class="px-2 py-1 text-right">売上の差</th><th class="px-2 py-1 text-right">差益の差</th><th class="px-2 py-1">違う日 (押すと選びます)</th></tr></thead>
+              <tbody>
+                <tr v-for="g in gap.people" :key="`${g.office}${g.person}`" class="border-t">
+                  <td class="px-2 py-1 whitespace-nowrap">{{ officeName(g.office) }} {{ g.person }}</td>
+                  <td class="px-2 py-1 text-right tabular-nums">{{ yen(g.excel[0]) }} / {{ yen(g.ours[0]) }}</td>
+                  <td class="px-2 py-1 text-right tabular-nums">{{ yen(g.excel[1]) }}</td>
+                  <td class="px-2 py-1 text-right tabular-nums">{{ yen(g.ours[1]) }}</td>
+                  <td class="px-2 py-1 text-right tabular-nums font-semibold" :class="g.excel[1] !== g.ours[1] && 'text-red-700'">{{ signed(g.excel[1] - g.ours[1]) }}</td>
+                  <td class="px-2 py-1 text-right tabular-nums">{{ signed(g.excel[2] - g.ours[2]) }}</td>
+                  <td class="px-2 py-1"><button class="text-blue-700 hover:underline text-left" :disabled="!!busy" @click="pickDays(g.days)">{{ g.days.join('・') }}日</button></td>
                 </tr>
               </tbody>
             </table>

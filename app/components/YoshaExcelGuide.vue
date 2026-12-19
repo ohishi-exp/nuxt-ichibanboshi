@@ -75,6 +75,7 @@ function toggle() {
         </li>
       </ol>
       <p class="mt-3 text-gray-600">書き換えるのは「本社傭車」「帯広」などの日ごとの表の、台数 (自社・傭車)・売上・傭車費 (自社・計) だけです。合計などの式、書式、ほかのシートは変わりません。間違えたときは、ダウンロードにある控えのファイルで元に戻せます。</p>
+      <p class="mt-2 text-gray-600"><strong>前の日を取り込み直すと</strong>、その日の数字が今の一番星の数字に置き換わります (足されません)。ほかの日は変わりません。一番星で日付を直した仕事があるときは、直す前の日と後の日の両方を選んでください。書き込んだ後は、下の「今の Excel と集計の差」で残りの違いを確かめられます。</p>
       <div class="mt-3 grid gap-3 md:grid-cols-2">
         <div class="border border-green-300 bg-green-50 rounded p-3">
           <h3 class="font-semibold text-green-900 mb-1">Excel をこう変えても大丈夫</h3>
