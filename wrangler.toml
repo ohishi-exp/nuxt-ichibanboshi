@@ -29,6 +29,12 @@ binding = "URIAGE_WRITE_TOKEN"
 store_id = "bd7bc91a3e5f4111add4acf6cb4b8733"
 secret_name = "URIAGE_WRITE_TOKEN"
 
+# /api/* の認証 (server/utils/auth.ts)。auth-worker の /auth/introspect を叩く共有 secret
+[[secrets_store_secrets]]
+binding = "INTERNAL_SHARED_SECRET"
+store_id = "bd7bc91a3e5f4111add4acf6cb4b8733"
+secret_name = "INTERNAL_SHARED_SECRET"
+
 # 一番星 Worker (Service Binding 専用・認可なし)。一番星の 15 本 (employees・departments・sales 9・unchin 4)
 # をここから取る (Refs ohishi-exp/rust-ichibanboshi#322)。
 [[services]]

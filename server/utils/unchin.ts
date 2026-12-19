@@ -323,6 +323,7 @@ export interface UnchinR2BucketLike {
 
 /** `URIAGE_R2` binding を取得する。未設定なら 503 (= 運賃リスト機能は無効)。 */
 export function getUnchinR2Bucket(event: H3Event): UnchinR2BucketLike {
+  assertApiAuth(event)
   const cfEnv = (event.context.cloudflare as { env?: { URIAGE_R2?: UnchinR2BucketLike } } | undefined)
     ?.env
   const bucket = cfEnv?.URIAGE_R2

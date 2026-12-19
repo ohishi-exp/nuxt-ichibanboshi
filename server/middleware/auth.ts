@@ -3,14 +3,23 @@
  *
  * logi_auth_token cookie がなければ auth-worker のログイン画面へ 302 リダイレクト。
  * HTML 描画前にリダイレクトするため、未認証時にページが一瞬見えるのを防ぐ。
+ *
+ * `/api/*` はリダイレクトせず、auth-worker で JWT を検証して 401 を返す (`requireApiAuth`)。
+ * resolveAuthAction は `/api/` を素通しするので、ここで必ず止める。
  */
 
 import { checkTenantId, getParentDomainFromHost, resolveAuthAction } from '../utils/auth-logic'
 
-export default defineEventHandler((event) => {
+export default defineEventHandler(async (event) => {
   const config = useRuntimeConfig()
 
   const url = getRequestURL(event)
+  // ここをすり抜けても、データを取る側 (assertApiAuth) が認証済みでなければ止める
+  if (event.path.startsWith('/api/')) {
+    await requireApiAuth(event)
+    return
+  }
+
   const cookie = getCookie(event, 'logi_auth_token')
 
   const cookieOpts = (domain: string | undefined) => ({
