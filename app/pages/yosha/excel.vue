@@ -1,6 +1,7 @@
 <script setup lang="ts">
-/** 共有フォルダの「売上日計表」(月ごとの Excel) の、日ごとの傭車の表に集計を書き込む。ファイルはこのパソコンの中だけで読み書きする */
+/** 共有フォルダの「売上日計表」(月ごとの Excel) の、日ごとの傭車の表に集計を書き込む。ファイルはこのパソコンの中で読み書きし、書き込んだときだけ控えをサーバーに残す */
 import holidayJp from '@holiday-jp/holiday_jp'
+import type { BackupKind } from '#shared/utils/excelBackup'
 import type { CarSectionsRes } from '#shared/utils/carSections'
 import type { IgnoredSale, JishaRow, JishaSum } from '#shared/utils/jisha'
 import type { JishaChange, JishaDays, JishaPlan } from '#shared/utils/jishaExcel'
@@ -208,6 +209,14 @@ async function downloadWritten() {
   }
 }
 
+/** 控えをサーバーに残す。受け取った中身が手元と同じかをハッシュで確かめ、日時を返す */
+async function backup(kind: BackupKind, name: string, bytes: Uint8Array<ArrayBuffer>, stamp?: string): Promise<string> {
+  const res = await $fetch<{ stamp: string, hash: string }>('/api/excel-backup', { method: 'POST', query: { kind, name, stamp }, body: new Blob([bytes]) })
+  if (res.hash !== await sha256Hex(bytes.slice().buffer)) throw new Error('hash')
+  return res.stamp
+}
+const backups = ref(0)
+
 async function write() {
   const h = handle.value
   const base = opened
@@ -225,7 +234,7 @@ async function write() {
   const days = [...new Set([...list, ...ownList].map(c => c.day))].sort((a, b) => a - b).join('・')
   const warn = overwriteCount.value ? `\n\n【注意】すでに数字が入っている ${overwriteCount.value} か所を上書きします。${erasedCount.value ? `そのうち ${erasedCount.value} か所は、集計に無いので 0 になります。` : ''}` : ''
   const other = wrongMonth.value ? `【月が違います】この Excel の中の日付は ${monthText(bookMonth.value!)} です。${monthText(month.value)} の数字を書き込もうとしています。\n\n` : ''
-  if (!window.confirm(`${other}${h.name}\n${monthText(month.value)} ${days}日の ${total} か所に書き込みます。${warn}${ownList.length && beforeRecord.value.length ? `\n\n【注意】${beforeText.value}` : ''}\n\n書く前のファイルは、控えとしてダウンロードに残します。よろしいですか?`)) return
+  if (!window.confirm(`${other}${h.name}\n${monthText(month.value)} ${days}日の ${total} か所に書き込みます。${warn}${ownList.length && beforeRecord.value.length ? `\n\n【注意】${beforeText.value}` : ''}\n\n書く前のファイルは、控えとしてダウンロードに残します。書く前と書いた後のファイルは、サーバーにも 1 か月残します。よろしいですか?`)) return
   busy.value = '書き込んでいます...'
   try {
     const now = await h.getFile()
@@ -236,6 +245,7 @@ async function write() {
     const zip = await import('fflate')
     const next = zip.zipSync(applyDays(zip.unzipSync(base.bytes), list, ownList))
     download(base.bytes, stampedName(h.name, '控え'))
+    const stamp = await backup('before', h.name, base.bytes).catch(() => { throw new Error('書く前の控えをサーバーに残せなかったので、書き込みをやめました (元のファイルは変わっていません)。時間をおいてもう一度押してください') })
     const w = await h.createWritable()
     try {
       await w.write(next)
@@ -248,6 +258,9 @@ async function write() {
     const after = new Uint8Array(await (await h.getFile()).arrayBuffer())
     if (after.length !== next.length || after.some((b, i) => b !== next[i])) throw new Error('書き込んだ後のファイルが違っています。控えから戻してください')
     done.value = `${days}日の ${total} か所を書き込みました。Excel で開くと合計が計算し直されるので、一度開いて保存してください。`
+    const kept = await backup('after', h.name, after, stamp).then(() => true, () => false)
+    if (!kept) done.value += ' (書いた後の控えだけ、サーバーに残せませんでした。書き込みは終わっています)'
+    backups.value++
     busy.value = ''
     const was = gap.value
     await compare(false)
@@ -326,7 +339,7 @@ const yen = (n: number) => n.toLocaleString('ja-JP')
           <span v-if="busy" class="text-gray-500">{{ busy }}</span>
         </div>
         <p class="mt-2 text-gray-500">傭車の数字は、社内の傭車管理簿の画面と同じです (「売上の条件」は効きません)。自社の車の売上は、「本社」「佐賀」などのシートの、売上・日計・営業所間・バルク車・家畜車です。金額は売上表の合計と同じ 運賃＋実費です。</p>
-        <p class="text-gray-500">比べるだけでは書き込みません。ファイルの場所は、このパソコンのブラウザが覚えます。ファイルはサーバーに送りません。</p>
+        <p class="text-gray-500">比べるだけでは書き込みません。ファイルの場所は、このパソコンのブラウザが覚えます。書き込んだときだけ、書く前と書いた後の Excel をサーバーに控えとして残します (1 か月で消えます)。</p>
       </section>
       <p v-if="error" class="bg-red-50 text-red-700 rounded p-3">{{ error }}</p>
       <p v-if="done" class="bg-green-50 text-green-800 rounded p-3">{{ done }}</p>
@@ -451,6 +464,7 @@ const yen = (n: number) => n.toLocaleString('ja-JP')
         </section>
       </template>
 
+      <ExcelBackupList :refresh="backups" />
       <YoshaExcelGuide />
     </main>
   </div>
