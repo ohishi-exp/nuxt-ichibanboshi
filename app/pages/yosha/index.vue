@@ -6,8 +6,19 @@
  * Excel はブラウザの中だけで読む (サーバーに送らない)。読んだ数字は localStorage に置き、次に開いたときも比べられる。
  */
 import type { ExcelYear, OfficeMonthlyRow, Triple } from '#shared/utils/yosha'
+import type { Placed } from '#shared/utils/yoshaRules'
 
-interface Res { fy: number, months: string[], rows: OfficeMonthlyRow[] }
+interface Res {
+  fy: number
+  months: string[]
+  /** 明細がまだ無い月 (再計算が要る) */
+  missing: string[]
+  rows: OfficeMonthlyRow[]
+  /** 売上から外した分: 倉庫料・手数料 / 二重計上 */
+  fees: OfficeMonthlyRow[]
+  dups: OfficeMonthlyRow[]
+  warnings: number
+}
 
 const EXCEL_KEY = 'ichibanboshi:yosha:excel'
 const ITEMS = ['台数', '金額', '差益'] as const
@@ -19,29 +30,34 @@ const fyOptions = Array.from({ length: 4 }, (_, i) => thisFy - i)
 const office = ref(0)
 const view = ref<'ours' | 'excel' | 'diff'>('ours')
 const onlyLarge = ref(false)
+/** 支払 0 円の行を数えない / 実費を除く */
+const noZero = ref(false)
+const noJippi = ref(false)
 
 const data = ref<Res | null>(null)
 const loading = ref(false)
 const error = ref('')
 
+let latest = ''
 async function load() {
   loading.value = true
   error.value = ''
-  const want = fy.value
+  const url = `/api/yosha/table?fy=${fy.value}&zero=${noZero.value ? 1 : 0}&jippi=${noJippi.value ? 1 : 0}`
+  latest = url
   try {
-    const res = await $fetch<Res>(`/api/uriage/office-monthly?fy=${want}`)
-    if (want === fy.value) data.value = res
+    const res = await $fetch<Res>(url)
+    if (latest === url) data.value = res
   } catch (e: unknown) {
     const err = e as { statusCode?: number, message?: string }
-    if (want === fy.value) {
+    if (latest === url) {
       data.value = null
       error.value = `集計を読み込めませんでした (${err.statusCode ?? ''} ${err.message ?? ''})`
     }
   } finally {
-    if (want === fy.value) loading.value = false
+    if (latest === url) loading.value = false
   }
 }
-watch(fy, load)
+watch([fy, noZero, noJippi], () => { picked.value = null; load() })
 
 // ── Excel ──
 const excel = ref<{ name: string, years: ExcelYear[] } | null>(null)
@@ -90,7 +106,7 @@ watch(excelYear, (y) => { if (!y) { view.value = 'ours'; onlyLarge.value = false
 
 // ── 表 ──
 interface Cell { ours: Triple, oursInner: [number, number], ex: Triple, exInner: [number, number], hasExcel: boolean }
-interface Line { key: string, name: string, kind: 'person' | 'office' | 'total', cells: Cell[], sum: Cell }
+interface Line { key: string, name: string, kind: 'person' | 'office' | 'out' | 'total', office: number, cells: Cell[], sum: Cell }
 
 const months = computed(() => fiscalMonths(fy.value))
 const empty = (hasExcel = false): Cell => ({ ours: [0, 0, 0], oursInner: [0, 0], ex: [0, 0, 0], exInner: [0, 0], hasExcel })
@@ -103,6 +119,17 @@ function sumOf(cells: Cell[]): Cell {
   const s = empty(cells.some(c => c.hasExcel))
   for (const c of cells) if (view.value !== 'diff' || c.hasExcel) addTo(s, c)
   return s
+}
+
+/** 売上から外した分 (倉庫料・手数料と二重計上) を営業所ごとに足したもの。無ければ null */
+function outOf(id: number): Cell[] | null {
+  const rows = [...(data.value?.fees ?? []), ...(data.value?.dups ?? [])].filter(r => r.office === id)
+  if (!rows.length) return null
+  return months.value.map((m) => {
+    const c = empty()
+    for (const r of rows) if (r.month === m) r.all.forEach((v, i) => { c.ours[i] += v })
+    return c
+  })
 }
 
 const lines = computed<Line[]>(() => {
@@ -130,16 +157,18 @@ const lines = computed<Line[]>(() => {
         if (b) { c.ex = [...b.all]; c.exInner = [...b.inner] }
         return c
       })
-      return { key: `${o.id}|${name}`, name, kind: 'person', cells, sum: sumOf(cells) }
+      return { key: `${o.id}|${name}`, name, kind: 'person', office: o.id, cells, sum: sumOf(cells) }
     }).filter(l => l.sum.ours.some(Boolean) || l.sum.ex.some(Boolean))
       .sort((a, b) => Math.max(b.sum.ours[1], b.sum.ex[1]) - Math.max(a.sum.ours[1], a.sum.ex[1]))
-    if (!persons.length) continue
+    const outCells = outOf(o.id)
+    if (!persons.length && !outCells) continue
     const total = months.value.map(m => empty(excelMonths.value.has(m)))
     for (const p of persons) p.cells.forEach((c, i) => addTo(total[i], c))
     total.forEach((c, i) => addTo(all[i], c))
-    out.push(...persons, { key: `t${o.id}`, name: `${o.name}計`, kind: 'office', cells: total, sum: sumOf(total) })
+    out.push(...persons, { key: `t${o.id}`, name: `${o.name}計`, kind: 'office', office: o.id, cells: total, sum: sumOf(total) })
+    if (outCells && view.value === 'ours') out.push({ key: `f${o.id}`, name: '外した分', kind: 'out', office: o.id, cells: outCells, sum: sumOf(outCells) })
   }
-  if (!office.value && out.length) out.push({ key: 'all', name: '合計', kind: 'total', cells: all, sum: sumOf(all) })
+  if (!office.value && out.length) out.push({ key: 'all', name: '合計', kind: 'total', office: 0, cells: all, sum: sumOf(all) })
   return out
 })
 
@@ -174,9 +203,51 @@ const title = (c: Cell, k: number, inner = false) => {
   const b = inner ? c.exInner[k] : c.ex[k]
   return c.hasExcel ? `集計 ${fmt(k, a)} / Excel ${fmt(k, b)} / 差 ${signed(k, a - b)}` : `集計 ${fmt(k, a)}`
 }
-const uncomputed = computed(() => {
-  const has = new Set((data.value?.rows ?? []).map(r => r.month))
-  return (data.value?.months ?? []).filter(m => !has.has(m))
+
+// ── 内訳 (マスを押すと出る) ──
+type Detail = Placed & { fromOffice: number }
+const picked = ref<{ line: Line, month: string } | null>(null)
+const detail = ref<Detail[]>([])
+const detailLoading = ref(false)
+const detailError = ref('')
+const detailEl = ref<HTMLElement | null>(null)
+
+async function pick(line: Line, i: number) {
+  const month = months.value[i]
+  if (!month || !line.cells[i]?.ours[0] || (line.kind !== 'person' && line.kind !== 'out')) return
+  const me = { line, month }
+  picked.value = me
+  detail.value = []
+  detailError.value = ''
+  detailLoading.value = true
+  try {
+    const q = new URLSearchParams({ fy: String(fy.value), month, office: String(line.office), person: line.kind === 'person' ? line.name : '' })
+    const res = await $fetch<{ rows: Detail[] }>(`/api/yosha/rows?${q}`)
+    if (picked.value === me) detail.value = res.rows
+  } catch {
+    if (picked.value === me) detailError.value = '内訳を読み込めませんでした'
+  } finally {
+    if (picked.value === me) detailLoading.value = false
+  }
+  await nextTick()
+  detailEl.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+}
+const officeName = (id: number) => YOSHA_OFFICES.find(o => o.id === id)?.name ?? ''
+
+/** 得意先 × もらった元 × 品名 でまとめる */
+const detailGroups = computed(() => {
+  const g = new Map<string, { key: string, customer: string, from: string, item: string, note: string, n: number, a: number, d: number }>()
+  for (const p of detail.value) {
+    const from = p.from ? `${officeName(p.fromOffice)}${p.fromOffice ? '・' : ''}${p.from}` : p.inner ? '(内営業所間)' : ''
+    const note = p.kind === 'sale' ? '' : p.reason
+    const key = [p.row.c, from, p.row.i, note].join('|')
+    const x = g.get(key) ?? { key, customer: p.row.cn || p.row.c, from, item: p.row.i, note, n: 0, a: 0, d: 0 }
+    x.n++
+    x.a += p.row.a
+    x.d += p.row.a - p.row.s
+    g.set(key, x)
+  }
+  return [...g.values()].sort((a, b) => b.a - a.a)
 })
 </script>
 
@@ -206,10 +277,15 @@ const uncomputed = computed(() => {
             @click="view = v"
           >{{ label }}</button>
         </div>
+        <label class="flex items-center gap-1 cursor-pointer"><input v-model="noZero" type="checkbox"> 支払 0 円の行を数えない</label>
+        <label class="flex items-center gap-1 cursor-pointer"><input v-model="noJippi" type="checkbox"> 実費を除く</label>
         <label v-if="excelYear" class="flex items-center gap-1 cursor-pointer">
           <input v-model="onlyLarge" type="checkbox"> 大きくずれている担当だけ
         </label>
-        <label class="ml-auto bg-green-700 text-white px-3 py-1 rounded cursor-pointer hover:bg-green-800 focus-within:ring-2 ring-green-400">
+        <NuxtLink to="/yosha/rules" class="ml-auto border border-gray-400 rounded px-3 py-1 hover:bg-gray-100">
+          売上の条件<span v-if="data?.warnings" class="ml-1 bg-amber-500 text-white rounded-full px-2 text-xs">警告 {{ data.warnings }}</span>
+        </NuxtLink>
+        <label class="bg-green-700 text-white px-3 py-1 rounded cursor-pointer hover:bg-green-800 focus-within:ring-2 ring-green-400">
           Excel を取り込む
           <input type="file" accept=".xlsx" class="sr-only" @change="onFile">
         </label>
@@ -223,8 +299,8 @@ const uncomputed = computed(() => {
       <p v-if="excel && !excelYear" class="bg-yellow-50 text-yellow-800 rounded p-3 text-sm">
         取り込んだ Excel に {{ fy }}年度 の表はありません ({{ excel.years.map(y => `${y.fy}年度`).join('・') }} があります)
       </p>
-      <p v-if="uncomputed.length" class="bg-yellow-50 text-yellow-800 rounded p-3 text-sm">
-        {{ uncomputed.map(monthLabel).join('・') }} は集計がありません。
+      <p v-if="data?.missing.length" class="bg-yellow-50 text-yellow-800 rounded p-3 text-sm">
+        {{ data.missing.map(monthLabel).join('・') }} は明細がまだありません。
         <NuxtLink to="/admin/recalc" class="underline">再計算</NuxtLink> すると出ます。
       </p>
 
@@ -297,7 +373,7 @@ const uncomputed = computed(() => {
                 <tr
                   v-for="(item, k) in ITEMS"
                   :key="item"
-                  :class="{ person: 'bg-white', office: 'bg-blue-50 font-semibold', total: 'bg-yellow-50 font-semibold' }[l.kind]"
+                  :class="{ person: 'bg-white', office: 'bg-blue-50 font-semibold', out: 'bg-gray-50 text-gray-500', total: 'bg-yellow-50 font-semibold' }[l.kind]"
                 >
                   <td v-if="k === 0" rowspan="3" class="sticky left-0 z-10 bg-inherit px-2 align-top pt-1 border-b">
                     <NuxtLink
@@ -313,7 +389,15 @@ const uncomputed = computed(() => {
                       class="px-2 text-right tabular-nums border-l"
                       :class="[k === 2 && 'border-b', view !== 'ours' && large(c, k) && 'bg-red-100 text-red-800 font-semibold']"
                       :title="title(c, k)"
-                    >{{ text(c, k) }}</td>
+                    >
+                      <button
+                        v-if="k === 0 && i < 12 && (l.kind === 'person' || l.kind === 'out') && c.ours[0]"
+                        class="text-blue-700 hover:underline"
+                        :aria-label="`${l.name} ${monthLabel(months[i]!)} の内訳`"
+                        @click="pick(l, i)"
+                      >{{ text(c, k) || '0' }}</button>
+                      <template v-else>{{ text(c, k) }}</template>
+                    </td>
                     <td class="px-2 text-right tabular-nums text-gray-500" :class="k === 2 && 'border-b'" :title="k < 2 ? title(c, k, true) : undefined">
                       {{ k < 2 ? text(c, k, true) : '' }}
                     </td>
@@ -325,8 +409,38 @@ const uncomputed = computed(() => {
         </div>
       </section>
 
+      <section v-if="picked" ref="detailEl" class="bg-white rounded-lg shadow p-4 text-sm">
+        <div class="flex items-center mb-2">
+          <h2 class="font-semibold">
+            {{ officeName(picked.line.office) }} {{ picked.line.name }} {{ monthLabel(picked.month) }} の得意先別
+          </h2>
+          <button class="ml-auto text-blue-600 hover:underline" @click="picked = null">閉じる</button>
+        </div>
+        <p v-if="detailLoading" class="text-gray-500">読み込み中...</p>
+        <p v-else-if="detailError" class="text-red-700">{{ detailError }}</p>
+        <div v-else class="overflow-x-auto">
+          <table class="w-full">
+            <thead class="bg-gray-100 text-left">
+              <tr>
+                <th class="px-3 py-1">得意先</th><th class="px-3 py-1">{{ picked.line.kind === 'out' ? '外した理由' : 'もらった元' }}</th><th class="px-3 py-1">品名</th>
+                <th class="px-3 py-1 text-right">件数</th><th class="px-3 py-1 text-right">金額 (円)</th><th class="px-3 py-1 text-right">差益 (円)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="g in detailGroups" :key="g.key" class="border-t">
+                <td class="px-3 py-1">{{ g.customer }}</td><td class="px-3 py-1">{{ g.note || g.from }}</td><td class="px-3 py-1">{{ g.item }}</td>
+                <td class="px-3 py-1 text-right tabular-nums">{{ g.n }}</td>
+                <td class="px-3 py-1 text-right tabular-nums">{{ g.a.toLocaleString('ja-JP') }}</td>
+                <td class="px-3 py-1 text-right tabular-nums">{{ g.d.toLocaleString('ja-JP') }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
       <p class="text-xs text-gray-500">
-        倉庫保管料・手数料、請求のみのまとめ行も今は売上に入っています。内営業所間は、別の営業所が稼動した分です。
+        台数を押すと得意先別の内訳が出ます。倉庫料・手数料や二重計上は「売上の条件」で決めたとおりに外し、「外した分」に出しています。
+        内営業所間は別の営業所が稼動した分で、同じ売上がもらった側と渡した側の両方に入るため、合計では 2 回数えています。
         取り込んだ Excel はこのブラウザの中だけで使い、サーバーには送りません。
       </p>
     </main>
