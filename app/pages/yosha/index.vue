@@ -7,6 +7,7 @@
  */
 import type { ExcelYear, OfficeMonthlyRow, Triple } from '#shared/utils/yosha'
 import type { Placed } from '#shared/utils/yoshaRules'
+import type { PrintVersion } from '#shared/utils/yoshaPrint'
 
 interface Res {
   fy: number
@@ -38,12 +39,39 @@ const data = ref<Res | null>(null)
 const loading = ref(false)
 const error = ref('')
 
+// ── 印刷した時のデータ (版) ──
+const versions = ref<PrintVersion[]>([])
+/** 見ている版の hash。空なら今のデータ */
+const ver = ref('')
+/** 紙に刷る版。印刷のために残した表を出している間だけ入る */
+const stamp = ref<{ at: string, hash: string } | null>(null)
+/** 選べる版。同じ日の途中で中身が変わった分も、その日の下に出す */
+const versionOptions = computed(() => versions.value.flatMap(v => [
+  { hash: v.hash, at: v.at, label: `${dateTime(v.at)} 印刷 (${shortHash(v.hash)})` },
+  ...(v.older ?? []).map(o => ({ hash: o.hash, at: o.at, label: `　同じ日の前の中身 ${dateTime(o.at)} (${shortHash(o.hash)})` })),
+]))
+/** 同じ中身の版が別の日にもあるので、選択は hash と時刻で見分ける */
+const verKey = ref('')
+const seeing = computed(() => versionOptions.value.find(v => `${v.hash}|${v.at}` === verKey.value) ?? null)
+const dateTime = (at: string) => new Date(at).toLocaleString('ja-JP', { year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+async function loadVersions() {
+  const want = fy.value
+  const list = await $fetch<PrintVersion[]>(`/api/yosha/prints?fy=${want}`).catch(() => [])
+  if (fy.value === want) versions.value = list
+}
+watch(verKey, (k) => { ver.value = k.split('|')[0]! })
+// 版は年度ごとなので、年度を変えたら今のデータに戻す
+watch(fy, () => { verKey.value = ''; ver.value = ''; versions.value = []; loadVersions() }, { flush: 'sync' })
+
+const tableQuery = () => `fy=${fy.value}&zero=${noZero.value ? 1 : 0}&jippi=${noJippi.value ? 1 : 0}${ver.value ? `&ver=${ver.value}` : ''}`
+
 let latest = ''
 async function load() {
   loading.value = true
   error.value = ''
-  const url = `/api/yosha/table?fy=${fy.value}&zero=${noZero.value ? 1 : 0}&jippi=${noJippi.value ? 1 : 0}`
+  const url = `/api/yosha/table?${tableQuery()}`
   latest = url
+  stamp.value = null
   try {
     const res = await $fetch<Res>(url)
     if (latest === url) data.value = res
@@ -57,7 +85,7 @@ async function load() {
     if (latest === url) loading.value = false
   }
 }
-watch([fy, noZero, noJippi], () => { picked.value = null; load() })
+watch([fy, noZero, noJippi, ver], () => { picked.value = null; load() })
 
 // ── Excel ──
 const excel = ref<{ name: string, years: ExcelYear[] } | null>(null)
@@ -122,6 +150,7 @@ onMounted(() => {
     if (saved) excel.value = JSON.parse(saved)
   } catch { localStorage.removeItem(EXCEL_KEY) }
   load()
+  loadVersions()
 })
 // 取り込んだ Excel に無い年度を選んだら、集計だけの表示に戻す
 watch(excelYear, (y) => { if (!y) { view.value = 'ours'; onlyLarge.value = false } })
@@ -220,6 +249,8 @@ const OUT_NOTE = '外した分 = 倉庫料・手数料、二重計上のまと�
 const officeName = (id: number) => YOSHA_OFFICES.find(o => o.id === id)?.name ?? ''
 
 // ── 印刷 (A3 横。全部の月を幅に収め、1 枚に 20 担当ほど) ──
+/** 紙に刷る版の時刻と番号。前の版を見ているときはその版 */
+const printed = computed(() => seeing.value ?? stamp.value)
 const printTitle = computed(() => [
   `傭車 台数・売上 ${fy.value}年度`,
   office.value === BRANCHES ? '営業所 (本社以外)' : office.value ? officeName(office.value) : '全営業所',
@@ -227,6 +258,7 @@ const printTitle = computed(() => [
   noJippi.value ? '実費を除く' : '',
   noZero.value ? '支払 0 円の行を除く' : '',
   '金額・差益は千円',
+  printed.value ? `版 ${dateTime(printed.value.at)} (${shortHash(printed.value.hash)})` : '',
 ].filter(Boolean).join('　'))
 /** まだ数字の無い、終わりの方の月は印刷に出さない (その分だけ文字と幅を広く使う) */
 const lastMonth = computed(() => months.value.reduce((last, _, i) =>
@@ -249,7 +281,40 @@ const printRows = computed(() => {
 /** 文字の上限。12 か月ぶん出すときは幅が足りなくなるので小さくする */
 const printFont = computed(() => `${Math.min(11.5, 9.2 * 12 / Math.max(1, lastMonth.value + 1)).toFixed(1)}pt`)
 const mm = (v: number) => `${v.toFixed(2)}mm`
-function printTable() { window.print() }
+const saving = ref(false)
+/** 今のデータを残してから印刷する。前の版を見ているときは、そのまま印刷する */
+async function printTable() {
+  if (saving.value || loading.value || !data.value) return
+  if (!ver.value) {
+    saving.value = true
+    const query = tableQuery()
+    try {
+      const res = await $fetch<{ versions: PrintVersion[], table: Res }>(`/api/yosha/prints?${query}`, { method: 'POST' })
+      // 待っている間に年度などを変えていたら、印刷しない
+      if (query !== tableQuery()) return
+      versions.value = res.versions
+      data.value = res.table
+      const v = res.versions.reduce((a, b) => (a.at > b.at ? a : b))
+      stamp.value = { at: v.at, hash: v.hash }
+    } catch {
+      stamp.value = null
+      if (!window.confirm('印刷するデータを保存できませんでした。保存せずに印刷しますか? (あとから見られません)')) return
+    } finally {
+      saving.value = false
+    }
+  }
+  await nextTick()
+  window.print()
+}
+/** Ctrl+P でも残す */
+function onKey(ev: KeyboardEvent) {
+  if ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && !ev.altKey && ev.key.toLowerCase() === 'p') {
+    ev.preventDefault()
+    printTable()
+  }
+}
+onMounted(() => window.addEventListener('keydown', onKey))
+onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 // 用紙の指定 (@page) はこの画面を開いている間だけ入れる (ほかの画面は main.css の A4 横)
 useHead({ style: [{ innerHTML: '@media print { @page { size: A3 landscape; margin: 8mm; } }', tagPriority: 'low' }] })
 
@@ -288,7 +353,7 @@ async function pick(line: Line, i: number) {
   detailError.value = ''
   detailLoading.value = true
   try {
-    const q = new URLSearchParams({ fy: String(fy.value), month, office: String(line.office), person: line.kind === 'person' ? line.name : '' })
+    const q = new URLSearchParams({ fy: String(fy.value), month, office: String(line.office), person: line.kind === 'person' ? line.name : '', ...(ver.value ? { ver: ver.value } : {}) })
     const res = await $fetch<{ rows: Detail[] }>(`/api/yosha/rows?${q}`)
     if (picked.value === me) detail.value = res.rows
   } catch {
@@ -359,7 +424,13 @@ const detailGroups = computed(() => {
         <NuxtLink :to="{ path: '/yosha/rules', query: { fy } }" class="ml-auto border border-gray-400 rounded px-3 py-1 hover:bg-gray-100">
           売上の条件<span v-if="data?.warnings" class="ml-1 bg-amber-500 text-white rounded-full px-2 text-xs">警告 {{ data.warnings }}</span>
         </NuxtLink>
-        <button class="border border-gray-400 rounded px-3 py-1 hover:bg-gray-100" @click="printTable">🖨️ 印刷 (A3 横)</button>
+        <label v-if="versionOptions.length">データ:
+          <select v-model="verKey" class="border rounded px-2 py-1 ml-1">
+            <option value="">今のデータ</option>
+            <option v-for="v in versionOptions" :key="`${v.hash}|${v.at}`" :value="`${v.hash}|${v.at}`">{{ v.label }}</option>
+          </select>
+        </label>
+        <button class="border border-gray-400 rounded px-3 py-1 hover:bg-gray-100 disabled:opacity-40" :disabled="saving || loading || !data" @click="printTable">{{ saving ? '保存中...' : '🖨️ 印刷 (A3 横)' }}</button>
         <label class="bg-green-700 text-white px-3 py-1 rounded cursor-pointer hover:bg-green-800 focus-within:ring-2 ring-green-400">
           Excel を取り込む (ドラッグでも可)
           <input type="file" accept=".xlsx" class="sr-only" @change="onFile">
@@ -370,6 +441,10 @@ const detailGroups = computed(() => {
         </span>
       </div>
 
+      <p v-if="seeing" class="no-print bg-amber-50 border border-amber-400 text-amber-900 rounded p-3 text-sm">
+        <strong>{{ dateTime(seeing.at) }} に印刷した時のデータ</strong> (版 {{ shortHash(seeing.hash) }}) を見ています。今の数字とは違うことがあります。
+        <button class="ml-2 underline" @click="verKey = ''">今のデータに戻す</button>
+      </p>
       <p v-if="excelError" class="no-print bg-red-50 text-red-700 rounded p-3 text-sm">{{ excelError }}</p>
       <p v-if="excel && !excelYear" class="no-print bg-yellow-50 text-yellow-800 rounded p-3 text-sm">
         取り込んだ Excel に {{ fy }}年度 の表はありません ({{ excel.years.map(y => `${y.fy}年度`).join('・') }} があります)
@@ -527,7 +602,8 @@ const detailGroups = computed(() => {
       <p class="no-print text-xs text-gray-500">
         台数を押すと得意先別の内訳が出ます。倉庫料・手数料や二重計上は「売上の条件」で決めたとおりに外し、「外した分」に出しています。
         内営業所間は別の営業所が稼動した分で、同じ売上がもらった側と渡した側の両方に入るため、合計では 2 回数えています。
-        取り込んだ Excel はこのブラウザの中だけで使い、サーバーには送りません。
+        印刷すると、その時の集計のデータが 1 日 1 つの版として残り、「データ」からあとで見られます (紙の見出しの版の番号と同じです)。
+        取り込んだ Excel はこのブラウザの中だけで使い、サーバーには送りません (版にも残りません)。
       </p>
     </main>
   </div>
