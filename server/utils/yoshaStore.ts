@@ -1,5 +1,6 @@
 import type { H3Event } from 'h3'
 import type { YoshaRow, YoshaRules } from '#shared/utils/yoshaRules'
+import type { YoshaBlock } from '#shared/utils/yoshaTable'
 
 /** 設定の置き場 (明細と同じバケット) */
 const RULES_KEY = 'yosha/rules.json'
@@ -7,14 +8,14 @@ const RULES_KEY = 'yosha/rules.json'
 interface R2Body { etag: string, body: ReadableStream, text(): Promise<string> }
 interface R2 {
   get(key: string): Promise<R2Body | null>
-  put(key: string, value: string, options?: Record<string, unknown>): Promise<{ etag: string } | null>
+  put(key: string, value: string | ArrayBuffer, options?: Record<string, unknown>): Promise<{ etag: string } | null>
 }
 
-const bucketOf = (event: H3Event) => getUnchinR2Bucket(event) as unknown as R2
+export const yoshaBucket = (event: H3Event) => getUnchinR2Bucket(event) as unknown as R2
 
 /** 設定と版 (etag)。まだ保存していなければ初期値と空の版 */
 export async function loadYoshaRules(event: H3Event): Promise<{ rules: YoshaRules, version: string }> {
-  const obj = await bucketOf(event).get(RULES_KEY)
+  const obj = await yoshaBucket(event).get(RULES_KEY)
   if (!obj) return { rules: structuredClone(DEFAULT_YOSHA_RULES), version: '' }
   // 読めない設定を初期値で黙って置き換えない (上書き保存で判断が消えるため)
   const saved = JSON.parse(await obj.text()) as YoshaRules
@@ -24,7 +25,7 @@ export async function loadYoshaRules(event: H3Event): Promise<{ rules: YoshaRule
 
 /** 読んだときの版のままなら保存する。ほかの人が先に保存していたら null */
 export async function saveYoshaRules(event: H3Event, rules: YoshaRules, version: string): Promise<string | null> {
-  const res = await bucketOf(event).put(RULES_KEY, JSON.stringify(rules), {
+  const res = await yoshaBucket(event).put(RULES_KEY, JSON.stringify(rules), {
     httpMetadata: { contentType: 'application/json' },
     onlyIf: version ? { etagMatches: version } : { etagDoesNotMatch: '*' },
   })
@@ -39,11 +40,9 @@ async function loadRows(bucket: R2, month: string, office: number): Promise<Yosh
   return text.split('\n').filter(Boolean).map(l => JSON.parse(l) as YoshaRow)
 }
 
-export interface YoshaBlock { month: string, office: number, rows: YoshaRow[] }
-
 /** 年度 (まだ来ていない月は除く) の明細を全営業所ぶん読む。`missing` は明細がまだ無い月。`only` を渡すとその月だけ */
 export async function loadYoshaYear(event: H3Event, fy: number, only?: string): Promise<{ months: string[], missing: string[], blocks: YoshaBlock[] }> {
-  const bucket = bucketOf(event)
+  const bucket = yoshaBucket(event)
   const now = new Date(Date.now() + 9 * 3600_000).toISOString().slice(0, 7)
   const months = fiscalMonths(fy).filter(m => m <= now && (!only || m === only))
   const jobs = months.flatMap(month => YOSHA_OFFICES.map(o => ({ month, office: o.id as number })))
@@ -68,4 +67,10 @@ export function peopleOf(blocks: YoshaBlock[]): Map<string, number> {
   const out = new Map<string, number>()
   for (const b of [...blocks].sort((x, y) => x.month.localeCompare(y.month))) for (const r of b.rows) out.set(r.p, b.office)
   return out
+}
+
+/** まだ判断していない警告の数 */
+export function countWarnings(rules: YoshaRules, people: ReadonlyMap<string, number>, blocks: YoshaBlock[]): number {
+  const placed = placedIds(blocks)
+  return blocks.reduce((n, b) => n + findWarnings(rules, people, b.office, b.rows, placed).filter(w => !w.decided).length, 0)
 }
