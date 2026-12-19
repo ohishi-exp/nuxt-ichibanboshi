@@ -170,11 +170,10 @@ function toggleClerk(name: string) {
 
 <template>
   <div class="min-h-screen bg-gray-100">
-    <AppHeader title="売上の条件">
-      <template #extra><NuxtLink :to="{ path: '/yosha', query: { fy } }" class="text-sm text-blue-600 hover:underline">← 傭車の表に戻る</NuxtLink></template>
-    </AppHeader>
+    <AppHeader title="売上の条件" />
     <main class="max-w-7xl mx-auto px-4 py-6 space-y-4 text-sm">
       <div class="bg-white rounded-lg shadow p-4 flex flex-wrap items-center gap-3 sticky top-0 z-20">
+        <NuxtLink :to="{ path: '/yosha', query: { fy } }" class="border rounded px-3 py-1 hover:bg-gray-100">← 傭車の表に戻る</NuxtLink>
         <label>年度:
           <select :value="fy" class="border rounded px-2 py-1 ml-1" @change="changeFy">
             <option v-for="y in fyOptions" :key="y" :value="y">{{ y }}年度</option>
