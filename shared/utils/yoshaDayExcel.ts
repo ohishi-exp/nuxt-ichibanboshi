@@ -9,9 +9,27 @@
  */
 import type { JishaChange } from './jishaExcel'
 import { YOSHA_OFFICES } from './yosha'
+import type { YoshaBlock } from './yoshaTable'
 
 export interface DayRow { office: number, person: string, day: number, /** [台数 自社, 台数 傭車, 売上, 傭車費 自社, 傭車費 計] */ v: DayValues }
 export type DayValues = [number, number, number, number, number]
+/** 明細を、担当 (社内の画面と同じ決め方) と日ごとに足す */
+export function dayRows(blocks: readonly YoshaBlock[]): DayRow[] {
+  const out = new Map<string, DayRow>()
+  for (const { office, rows } of blocks) {
+    for (const r of rows) {
+      const day = Number(r.d.slice(8))
+      const key = `${office}|${r.p}|${day}`
+      let x = out.get(key)
+      if (!x) out.set(key, x = { office, person: r.p, day, v: [0, 0, 0, 0, 0] })
+      x.v[r.o ? 0 : 1]++
+      x.v[2] += r.a
+      if (r.o) x.v[3] += r.s
+      x.v[4] += r.s
+    }
+  }
+  return [...out.values()]
+}
 export type ZipFiles = Record<string, Uint8Array>
 
 /** 担当の先頭の列からの位置 ([`DayValues`] の順) */
