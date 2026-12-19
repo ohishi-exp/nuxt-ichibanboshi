@@ -159,6 +159,28 @@ const unlisted = computed(() => ownInfo.value?.unlisted.filter(u => dates.value.
 const selectFresh = () => { dates.value = byDay.value.filter(d => d.fresh && !d.over).map(d => d.day) }
 const selectAll = () => { dates.value = untilToday(byDay.value.filter(d => d.fresh || d.over).map(d => d.day)) }
 
+const stampedName = (name: string, what: string) => name.replace(/\.xlsx$/i, ` (${what} ${new Date().toLocaleString('sv-SE').replace(/\D/g, '').slice(0, 14)}).xlsx`)
+
+/** 元のファイルには書かず、書き込んだらこうなる、という Excel をダウンロードする */
+async function downloadWritten() {
+  const base = opened
+  if (!handle.value || !base || !count.value || busy.value) return
+  const { name } = handle.value
+  error.value = ''
+  done.value = ''
+  busy.value = 'Excel を作っています...'
+  try {
+    const zip = await import('fflate')
+    const file = stampedName(name, '書き込み後')
+    download(zip.zipSync(applyDays(zip.unzipSync(base.bytes), selected.value, ownSelected.value)), file)
+    done.value = `「${file}」をダウンロードしました。元の ${name} は変わっていません。`
+  } catch (e) {
+    error.value = `Excel を作れませんでした: ${(e as Error).message}`
+  } finally {
+    busy.value = ''
+  }
+}
+
 async function write() {
   const h = handle.value
   const base = opened
@@ -186,8 +208,7 @@ async function write() {
     }
     const zip = await import('fflate')
     const next = zip.zipSync(applyDays(zip.unzipSync(base.bytes), list, ownList))
-    const at = new Date().toLocaleString('sv-SE').replace(/\D/g, '').slice(0, 14)
-    download(base.bytes, h.name.replace(/\.xlsx$/i, ` (控え ${at}).xlsx`))
+    download(base.bytes, stampedName(h.name, '控え'))
     const w = await h.createWritable()
     try {
       await w.write(next)
@@ -306,7 +327,11 @@ const yen = (n: number) => n.toLocaleString('ja-JP')
             <strong>すでに数字が入っている {{ overwriteCount }} か所を上書きします。</strong>赤い行を確かめてください。
             <template v-if="erasedCount">そのうち {{ erasedCount }} か所は、集計に無いので 0 になります。</template>
           </p>
-          <button class="bg-blue-600 text-white rounded px-4 py-2 mb-3 disabled:opacity-40" :disabled="!!busy" @click="write">この {{ count }} か所を Excel に書き込む</button>
+          <div class="flex flex-wrap items-center gap-3 mb-3">
+            <button class="bg-blue-600 text-white rounded px-4 py-2 disabled:opacity-40" :disabled="!!busy" @click="write">この {{ count }} か所を Excel に書き込む</button>
+            <button class="border border-blue-600 text-blue-700 rounded px-4 py-2 hover:bg-blue-50 disabled:opacity-40" :disabled="!!busy" @click="downloadWritten">書き込まずに、書いた後の Excel をダウンロード</button>
+            <span class="text-gray-500">ダウンロードでは、元のファイルは変わりません。先に中身を確かめたいときに使います。</span>
+          </div>
           <div v-if="ownSelected.length" class="overflow-x-auto mb-4">
             <h3 class="font-semibold mb-1">自社の車の売上</h3>
             <table class="w-full">
