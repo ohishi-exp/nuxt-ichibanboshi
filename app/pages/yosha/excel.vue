@@ -16,7 +16,7 @@ const supported = ref(true)
 const handle = shallowRef<FileHandle | null>(null)
 const plan = shallowRef<DayPlan | null>(null)
 /** 自社の車の売上 (営業所のシート) も比べて書く */
-const own = ref(false)
+const own = ref(true)
 const ownPlan = shallowRef<JishaPlan | null>(null)
 /** 運行課の記録を始めた日と、どの課にも入っていない車 */
 const ownInfo = shallowRef<{ since: string | null, unlisted: JishaDays['unlisted'] } | null>(null)
@@ -296,10 +296,11 @@ const yen = (n: number) => n.toLocaleString('ja-JP')
           <span v-if="handle" class="text-gray-700">{{ handle.name }}</span>
           <button class="border rounded px-3 py-1 hover:bg-gray-100 disabled:opacity-40" :disabled="!!busy" @click="choose">{{ handle ? '別のファイルを選ぶ' : 'Excel を選ぶ' }}</button>
           <button v-if="handle" class="bg-blue-600 text-white rounded px-3 py-1 disabled:opacity-40" :disabled="!!busy || !dates.length" @click="compare()">{{ dates.length ? `3. 選んだ ${dates.length} 日分を Excel と比べる` : '先に日を選んでください' }}</button>
+          <label class="whitespace-nowrap"><input v-model="own" type="checkbox" :disabled="!!busy"> 自社の車の売上も比べて書く</label>
           <span v-if="busy" class="text-gray-500">{{ busy }}</span>
         </div>
-        <label class="mt-3 block"><input v-model="own" type="checkbox" :disabled="!!busy"> 自社の車の売上も比べて書く <span class="text-gray-500">(「本社」「佐賀」などのシートの、売上・日計・営業所間・バルク車・家畜車。金額は売上表の合計と同じ 運賃＋実費)</span></label>
-        <p class="mt-2 text-gray-500">比べるだけでは書き込みません。ファイルの場所は、このパソコンのブラウザが覚えます。ファイルはサーバーに送りません。</p>
+        <p class="mt-2 text-gray-500">自社の車の売上は、「本社」「佐賀」などのシートの、売上・日計・営業所間・バルク車・家畜車です。金額は売上表の合計と同じ 運賃＋実費です。</p>
+        <p class="text-gray-500">比べるだけでは書き込みません。ファイルの場所は、このパソコンのブラウザが覚えます。ファイルはサーバーに送りません。</p>
       </section>
       <p v-if="error" class="bg-red-50 text-red-700 rounded p-3">{{ error }}</p>
       <p v-if="done" class="bg-green-50 text-green-800 rounded p-3">{{ done }}</p>
