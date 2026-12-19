@@ -16,7 +16,9 @@ export type ZipFiles = Record<string, Uint8Array>
 const OFFSETS = [0, 1, 5, 7, 9] as const
 export const DAY_ITEMS = ['台数 自社', '台数 傭車', '売上', '傭車費 自社', '傭車費 計'] as const
 const FIRST_ROW = 4
-const SHEETS: [RegExp, number][] = [[/^本社傭車$/, 1], [/^佐賀傭車$/, 8], [/^諸富傭車$/, 10], [/^北九州?傭車$/, 7], [/^広島傭車$/, 11], [/^大阪傭車$/, 6], [/^宮崎傭車$/, 9], [/^釧路傭車$/, 14]]
+const SHEETS: [RegExp, number][] = [[/^本社傭車$/, 1], [/^佐賀傭車$/, 8], [/^諸富傭車$/, 10], [/^北九州?傭車$/, 7], [/^広島傭車$/, 11], [/^大阪傭車$/, 6], [/^宮崎傭車$/, 9], [/^釧路傭車$/, 14], [/^帯広$/, 5]]
+/** 帯広だけは 1 枚のシートの途中 (G 列) から同じ 11 列が並び、担当の見出しが無い。見出しの語も「自社」でなく「営業所」 */
+const OBIHIRO = { office: 5, col: 7, person: '三井', unit: '営業所' }
 
 const dec = (b: Uint8Array | undefined) => new TextDecoder().decode(b)
 const unescape = (s: string) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, '\'').replace(/&amp;/g, '&')
@@ -90,11 +92,13 @@ export function readDayBook(files: ZipFiles): DayColumn[] {
     const heads = readRow(xml, 2, strings)
     const units = readRow(xml, 4, strings)
     const rows = Array.from({ length: 31 }, (_, i) => readRow(xml, FIRST_ROW + 1 + i, strings))
-    for (const h of heads.values()) {
+    const own = office === OBIHIRO.office ? OBIHIRO.unit : '自社'
+    const people = office === OBIHIRO.office ? [{ col: OBIHIRO.col, value: OBIHIRO.person }] : [...heads.values()]
+    for (const h of people) {
       if (typeof h.value !== 'string' || /合計/.test(h.value)) continue
       const person = dayPerson(office, h.value)
       // 列の並びが思っているものと違うシートには書かない
-      if (!person || units.get(h.col)?.value !== '自社' || units.get(h.col + 1)?.value !== '傭車' || units.get(h.col + 7)?.value !== '自社') continue
+      if (!person || units.get(h.col)?.value !== own || units.get(h.col + 1)?.value !== '傭車' || units.get(h.col + 7)?.value !== own) continue
       const c: DayColumn = { sheet, path, office, header: h.value.replace(/[\s\u3000]+/g, ''), person, col: h.col, days: new Map(), locked: new Set() }
       rows.forEach((r, i) => {
         if (r.get(1)?.value !== i + 1) return
