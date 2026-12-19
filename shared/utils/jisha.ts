@@ -29,6 +29,10 @@ export interface JishaRow {
   b?: string
 }
 
+/** 警告から外した売上。金額が変わったら、もう一度見てもらうために効かなくする */
+export interface IgnoredSale { id: string, amount: number, by: string, at: string }
+export const isIgnored = (list: readonly IgnoredSale[], r: JishaRow) => list.some(x => x.id === r.id && x.amount === r.a + r.j)
+
 /** 部門コード → 営業所の名前 */
 const BUMON: Record<string, string> = { '010': '本社', '011': '本社 (サムコ)', '012': '佐賀', '013': '佐賀大石', '014': '北九州', '015': '宮崎', '016': '広島', '020': '帯広', '021': '諸富', '025': '大阪', '026': '釧路', '030': '本社 大石運輸', '031': '帯広 大石運輸' }
 export const bumonName = (code: string) => BUMON[code] ?? (Number(code) ? code : 'なし')

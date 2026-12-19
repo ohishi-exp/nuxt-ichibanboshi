@@ -1,0 +1,18 @@
+{
+  "id": "/yosha/excel",
+  "name": "売上日計表に書き込む",
+  "short_name": "売上日計表",
+  "description": "一番星の傭車と自社の売上を、売上日計表 (Excel) に書き込む",
+  "lang": "ja",
+  "start_url": "/yosha/excel",
+  "scope": "/",
+  "display": "standalone",
+  "launch_handler": { "client_mode": "focus-existing" },
+  "background_color": "#f3f4f6",
+  "theme_color": "#15803d",
+  "icons": [
+    { "src": "/pwa/excel-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/pwa/excel-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/pwa/excel-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
