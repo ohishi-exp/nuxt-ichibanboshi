@@ -11,7 +11,9 @@ const monthText = (m: string) => `${m.slice(0, 4)}年${Number(m.slice(5))}月`
 const supported = ref(true)
 const handle = shallowRef<FileHandle | null>(null)
 const plan = shallowRef<DayPlan | null>(null)
-const dates = ref<number[]>([])
+/** 今月なら今日に印を付けておく。ほかの月は選んでもらう */
+const firstDates = () => (month.value === today.slice(0, 7) ? [Number(today.slice(8))] : [])
+const dates = ref<number[]>(firstDates())
 const busy = ref('')
 const error = ref('')
 const done = ref('')
@@ -30,7 +32,7 @@ onMounted(async () => {
   supported.value = canPickFile()
   handle.value = await loadHandle('nikkei') ?? null
 })
-watch(month, () => { reset(); dates.value = []; error.value = ''; done.value = '' })
+watch(month, () => { reset(); dates.value = firstDates(); error.value = ''; done.value = '' })
 
 async function choose() {
   error.value = ''
@@ -160,6 +162,7 @@ const yen = (n: number) => n.toLocaleString('ja-JP')
           <select v-model="month" :disabled="!!busy" aria-label="月" class="border rounded px-2 py-1">
             <option v-for="m in months" :key="m" :value="m">{{ monthText(m) }}</option>
           </select>
+          <button v-if="today.startsWith(month)" class="text-blue-700 hover:underline" :disabled="!!busy" @click="dates = firstDates()">きょう</button>
           <button v-if="yesterday.startsWith(month)" class="text-blue-700 hover:underline" :disabled="!!busy" @click="dates = [Number(yesterday.slice(8))]">きのう</button>
           <template v-if="plan">
             <button class="text-blue-700 hover:underline" @click="selectFresh">まだ数字のない日だけ</button>
