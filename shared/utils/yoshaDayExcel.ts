@@ -61,19 +61,31 @@ function readRow(xml: string, row: number, strings: string[]): Map<number, Cell>
 /** 1 担当の列 */
 export interface DayColumn { sheet: string, path: string, office: number, header: string, person: string, col: number, /** 日 → 今の数字 */ days: Map<number, DayValues>, /** 式が入っていて書けない「列の位置|日」 */ locked: Set<string> }
 
+/** シートの名前と中身の場所 */
+function sheetsOf(files: ZipFiles): { sheet: string, path: string }[] {
+  const rels = [...dec(files['xl/_rels/workbook.xml.rels']).matchAll(/<Relationship\s[^>]*>/g)].map(m => m[0])
+  return [...dec(files['xl/workbook.xml']).matchAll(/<sheet\s[^>]*>/g)].map(([tag]) => ({
+    sheet: unescape(attr(tag, 'name') ?? '').trim(),
+    path: `xl/${(attr(rels.find(r => attr(r, 'Id') === attr(tag, 'r:id')) ?? '', 'Target') ?? '').replace(/^\/xl\//, '')}`,
+  }))
+}
+
+/** どの月のファイルか。「売上実績」の B4 の日付で見る (ファイル名は決まっていないので使わない)。分からなければ null */
+export function readBookMonth(files: ZipFiles): string | null {
+  const path = sheetsOf(files).find(s => s.sheet === '売上実績')?.path
+  const v = path && readRow(dec(files[path]), 4, []).get(2)?.value
+  // Excel の日付は 1899-12-30 からの日数
+  return typeof v === 'number' && v > 40000 && v < 80000 ? new Date(Date.UTC(1899, 11, 30) + Math.floor(v) * 86_400_000).toISOString().slice(0, 7) : null
+}
+
 /** ブックから、日ごとの傭車の表を全部読む */
 export function readDayBook(files: ZipFiles): DayColumn[] {
-  const book = dec(files['xl/workbook.xml'])
-  const rels = dec(files['xl/_rels/workbook.xml.rels'])
   const strings = [...dec(files['xl/sharedStrings.xml']).matchAll(/<si>([\s\S]*?)<\/si>/g)]
     .map(m => unescape([...m[1]!.replace(/<rPh[\s\S]*?<\/rPh>/g, '').matchAll(/<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/g)].map(t => t[1]).join('')))
   const out: DayColumn[] = []
-  for (const [tag] of book.matchAll(/<sheet\s[^>]*>/g)) {
-    const sheet = unescape(attr(tag, 'name') ?? '').trim()
+  for (const { sheet, path } of sheetsOf(files)) {
     const office = SHEETS.find(([re]) => re.test(sheet))?.[1]
     if (!office) continue
-    const rel = [...rels.matchAll(/<Relationship\s[^>]*>/g)].map(m => m[0]).find(r => attr(r, 'Id') === attr(tag, 'r:id'))
-    const path = `xl/${(attr(rel ?? '', 'Target') ?? '').replace(/^\/xl\//, '')}`
     const xml = dec(files[path])
     const heads = readRow(xml, 2, strings)
     const units = readRow(xml, 4, strings)
