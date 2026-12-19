@@ -144,9 +144,13 @@ export function placeRow(rules: YoshaRules, daily: DailySums, office: number, r:
 
   if (own?.action === 'exclude') return as('dup', '画面で「入れない」を選んだ')
   if (own?.action !== 'ok') {
-    if (r.k === 1 && !squash(r.b)) return as('dup', '請求のみ (備考が空欄)')
-    if (r.k !== 2 && rules.lumps.some(l => l.c === r.c && l.y === r.y && r.a >= l.min)
-      && (daily.get(pairKey(r))?.sum ?? 0) >= r.a / 2) return as('dup', 'まとめの行 (二重計上)')
+    const lump = r.k !== 2 && rules.lumps.some(l => l.c === r.c && l.y === r.y && r.a >= l.min)
+    if (lump) {
+      // 毎日の行が 0 円なら、請求のみでもこの行が唯一の売上なので残す
+      if ((daily.get(pairKey(r))?.sum ?? 0) >= r.a / 2) return as('dup', 'まとめの行 (二重計上)')
+    } else if (r.k === 1 && !squash(r.b)) {
+      return as('dup', '請求のみ (備考が空欄)')
+    }
   }
   // 「事務員→B」の事務員側。B の側の行は B の営業所に別に入っている
   if (clerk && clerk.from === r.p) return as('dup', `${clerk.from}は事務員`)
