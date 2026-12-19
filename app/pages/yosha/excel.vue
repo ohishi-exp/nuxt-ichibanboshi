@@ -2,7 +2,7 @@
 /** 共有フォルダの「売上日計表」(月ごとの Excel) の、日ごとの傭車の表に集計を書き込む。ファイルはこのパソコンの中だけで読み書きする */
 import holidayJp from '@holiday-jp/holiday_jp'
 import type { CarSectionsRes } from '#shared/utils/carSections'
-import type { JishaSum } from '#shared/utils/jisha'
+import type { JishaRow, JishaSum } from '#shared/utils/jisha'
 import type { JishaChange, JishaDays, JishaPlan } from '#shared/utils/jishaExcel'
 import type { DayChange, DayPlan, DayRow } from '#shared/utils/yoshaDayExcel'
 
@@ -19,7 +19,7 @@ const plan = shallowRef<DayPlan | null>(null)
 const own = ref(true)
 const ownPlan = shallowRef<JishaPlan | null>(null)
 /** 運行課の記録を始めた日と、どの課にも入っていない車 */
-const ownInfo = shallowRef<{ since: string | null, unlisted: JishaDays['unlisted'] } | null>(null)
+const ownInfo = shallowRef<{ since: string | null, unlisted: JishaDays['unlisted'], /** その売上の中身 */ rows: JishaRow[] } | null>(null)
 /** 今の Excel と集計の、月の合計の差 */
 const gap = shallowRef<ReturnType<typeof diffMonth> | null>(null)
 /** 書き込む前の差。書いた後に、どれだけ縮まったかを出す */
@@ -107,8 +107,11 @@ async function compare(refresh = true) {
     if (month.value !== want) return
     if (cars && sections) {
       const { days, unlisted } = jishaDays(want, cars.rows, sections.rows)
+      const odd = [...new Set(unlisted.map(u => u.car))].join(',')
+      const { rows } = odd ? await $fetch<{ rows: JishaRow[] }>(`/api/jisha/rows?month=${want}&cars=${odd}`) : { rows: [] }
+      if (month.value !== want) return
       ownPlan.value = planJisha(files, days, lastDay.value)
-      ownInfo.value = { since: sections.since, unlisted }
+      ownInfo.value = { since: sections.since, unlisted, rows }
     }
     bookMonth.value = readBookMonth(files)
     opened = { bytes, modified: file.lastModified }
@@ -155,7 +158,14 @@ const beforeRecord = computed(() => {
   return since ? [...dates.value].sort((a, b) => a - b).filter(d => `${month.value}-${String(d).padStart(2, '0')}` < since) : []
 })
 const beforeText = computed(() => `${beforeRecord.value.join('・')}日は、車の運行課の記録を始める前 (${ownInfo.value?.since?.replace(/-/g, '/')} より前) です。今の一覧で課に分けているので、その後に課を移った車や新しい車があると、違う数字になります。`)
-const unlisted = computed(() => ownInfo.value?.unlisted.filter(u => dates.value.includes(u.day)) ?? [])
+const unlisted = computed(() => {
+  const keys = new Set(ownInfo.value?.unlisted.filter(u => dates.value.includes(u.day)).map(u => `${u.car}|${u.day}`))
+  return ownInfo.value?.rows.filter(r => keys.has(`${r.v}|${Number(r.d.slice(8))}`)) ?? []
+})
+/** 一番星の番号「20261218-40」を「12/18 の 40 番」に */
+const rowNo = (id: string) => `${Number(id.slice(4, 6))}/${Number(id.slice(6, 8))} の ${id.slice(9)} 番`
+/** 車が走っていない請求 (書類の代金など) は車番が無いのが正しい */
+const looseAdvice = (r: JishaRow) => r.v !== '000000' ? '課の一覧に無い車です。走った車なら、社内の売上表の一覧か「車の運行課」に足してください' : r.k === 1 ? '請求だけの行です。車が走っていない代金なら、このままで大丈夫です' : '走った車があるなら、一番星で車番を入れてください'
 const selectFresh = () => { dates.value = byDay.value.filter(d => d.fresh && !d.over).map(d => d.day) }
 const selectAll = () => { dates.value = untilToday(byDay.value.filter(d => d.fresh || d.over).map(d => d.day)) }
 
@@ -253,8 +263,6 @@ const yen = (n: number) => n.toLocaleString('ja-JP')
       </div>
       <p v-if="!supported" class="bg-amber-50 border border-amber-400 text-amber-900 rounded p-3">このブラウザでは共有フォルダのファイルに書き込めません。パソコンの Chrome か Edge で開いてください。</p>
 
-      <YoshaExcelGuide />
-
       <section ref="calendarEl" class="bg-white rounded-lg shadow p-4">
         <div class="flex flex-wrap items-center gap-3 mb-3">
           <h2 class="font-semibold">1. 取り込む日を選ぶ <span class="font-normal text-gray-500">(いくつでも)</span></h2>
@@ -315,10 +323,28 @@ const yen = (n: number) => n.toLocaleString('ja-JP')
           <NuxtLink :to="{ path: '/yosha/sections', query: { fy } }" class="underline">車の運行課を確かめる・直す</NuxtLink>
         </div>
         <div v-if="unlisted.length" class="bg-amber-50 border border-amber-400 text-amber-900 rounded p-3">
-          <strong>どの課にも入らない売上があります。</strong>この分は Excel に入りません。
-          <ul class="list-disc pl-5"><li v-for="u in unlisted" :key="`${u.car}${u.day}`">{{ u.day }}日 {{ u.car === '000000' ? '車番なし' : carNo(u.car) }}: {{ yen(u.amount) }}円</li></ul>
-          <p v-if="unlisted.some(u => u.car === '000000')">車番なし: 一番星のその運行に車番を入れてから、もう一度比べてください。</p>
-          <p v-if="unlisted.some(u => u.car !== '000000')">一覧に無い車: 社内の売上表の一覧か、<NuxtLink :to="{ path: '/yosha/sections', query: { fy } }" class="underline">車の運行課</NuxtLink>に足してから、もう一度比べてください。</p>
+          <p><strong>どの課にも入らない売上が {{ unlisted.length }} 件あります。</strong>この分は Excel に入りません (社内の売上表の合計にも入っていません)。</p>
+          <div class="overflow-x-auto mt-2">
+            <table class="w-full bg-white text-gray-900">
+              <thead class="bg-gray-100 text-left whitespace-nowrap"><tr><th v-for="t in ['日', '車番', '金額', '得意先', '品名', '区間', '乗務員', '受けた → 走った', '備考', '入力した人', '一番星の番号', 'どうするか']" :key="t" class="px-2 py-1" :class="t === '金額' && 'text-right'">{{ t }}</th></tr></thead>
+              <tbody>
+                <tr v-for="r in unlisted" :key="r.id" class="border-t align-top">
+                  <td class="px-2 py-1">{{ Number(r.d.slice(8)) }}</td>
+                  <td class="px-2 py-1 whitespace-nowrap">{{ r.v === '000000' ? 'なし' : carNo(r.v) }}</td>
+                  <td class="px-2 py-1 text-right tabular-nums">{{ yen(r.a + r.j) }}</td>
+                  <td class="px-2 py-1">{{ r.cn }}</td>
+                  <td class="px-2 py-1">{{ r.i }}</td>
+                  <td class="px-2 py-1">{{ r.f || r.g ? `${r.f} → ${r.g}` : '' }}</td>
+                  <td class="px-2 py-1">{{ r.p }}</td>
+                  <td class="px-2 py-1 whitespace-nowrap">{{ bumonName(r.t) }} → {{ bumonName(r.w) }}</td>
+                  <td class="px-2 py-1">{{ r.b }}</td>
+                  <td class="px-2 py-1">{{ r.u }}</td>
+                  <td class="px-2 py-1 whitespace-nowrap">{{ rowNo(r.id) }}</td>
+                  <td class="px-2 py-1 min-w-48">{{ looseAdvice(r) }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </div>
         <p v-if="!count && !done" class="bg-white rounded-lg shadow p-4 text-gray-600">{{ dates.length ? `${dayText} は、Excel と集計が同じです。` : '日を選んでください。' }}</p>
         <section v-if="count" class="bg-white rounded-lg shadow p-4">
@@ -404,6 +430,8 @@ const yen = (n: number) => n.toLocaleString('ja-JP')
           </div>
         </section>
       </template>
+
+      <YoshaExcelGuide />
     </main>
   </div>
 </template>
