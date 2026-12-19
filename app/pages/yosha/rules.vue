@@ -261,7 +261,7 @@ function toggleClerk(name: string) {
         </section>
 
         <section v-else-if="tab === 'lump'" class="bg-white rounded-lg shadow p-4 space-y-3">
-          <p class="text-gray-600">毎日の行と、まとめの行の両方が入っている得意先・傭車先です。この組の「非請求」でない大きな行を売上から外します。</p>
+          <p class="text-gray-600">毎日の行と、まとめの行の両方が入っている得意先・傭車先です。この組の「非請求」でない大きな行を売上から外します。毎日の行が 0 円の月は外しません。</p>
           <table class="w-full">
             <thead class="bg-gray-100 text-left"><tr><th class="px-2 py-1">得意先</th><th class="px-2 py-1">傭車先</th><th class="px-2 py-1">外す金額 (円以上)</th><th /></tr></thead>
             <tbody>

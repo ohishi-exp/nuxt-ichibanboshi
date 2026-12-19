@@ -19,8 +19,9 @@ export default defineEventHandler(async (event) => {
   let warnings = 0
   for (const b of year.blocks) {
     warnings += findWarnings(rules, people, b.office, b.rows).filter(w => !w.decided).length
+    const daily = dailySums(b.rows)
     for (const r of b.rows) {
-      for (const p of placeRow(rules, b.office, r)) {
+      for (const p of placeRow(rules, daily, b.office, r)) {
         const amount = r.a - (jippi === '1' ? r.j : 0)
         const v = [1, amount, r.a - r.s] as const
         if (p.kind !== 'sale') {
