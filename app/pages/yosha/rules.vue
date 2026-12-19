@@ -8,9 +8,7 @@ import type { ItemRule, RowRule, YoshaRules, YoshaWarning } from '#shared/utils/
 interface Item { c: string, cn: string, i: string, n: number, a: number, people: string[] }
 interface Res { rules: YoshaRules, version: string, missing: string[], people: { name: string, office: number }[], warnings: YoshaWarning[], items: Item[] }
 
-const today = new Date()
-const thisFy = today.getMonth() >= 3 ? today.getFullYear() : today.getFullYear() - 1
-const fy = ref(thisFy)
+const { fy, fyOptions } = useYoshaFy()
 const tab = ref<'warn' | 'item' | 'lump' | 'blank' | 'clerk'>('warn')
 const data = ref<Res | null>(null)
 const rules = ref<YoshaRules | null>(null)
@@ -173,13 +171,13 @@ function toggleClerk(name: string) {
 <template>
   <div class="min-h-screen bg-gray-100">
     <AppHeader title="売上の条件">
-      <template #extra><NuxtLink to="/yosha" class="text-sm text-blue-600 hover:underline">← 傭車の表に戻る</NuxtLink></template>
+      <template #extra><NuxtLink :to="{ path: '/yosha', query: { fy } }" class="text-sm text-blue-600 hover:underline">← 傭車の表に戻る</NuxtLink></template>
     </AppHeader>
     <main class="max-w-7xl mx-auto px-4 py-6 space-y-4 text-sm">
       <div class="bg-white rounded-lg shadow p-4 flex flex-wrap items-center gap-3 sticky top-0 z-20">
         <label>年度:
           <select :value="fy" class="border rounded px-2 py-1 ml-1" @change="changeFy">
-            <option v-for="n in 3" :key="n" :value="thisFy - n + 1">{{ thisFy - n + 1 }}年度</option>
+            <option v-for="y in fyOptions" :key="y" :value="y">{{ y }}年度</option>
           </select>
         </label>
         <div class="flex border rounded overflow-hidden" role="tablist">
